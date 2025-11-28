@@ -10,7 +10,6 @@ import edu.stanford.nlp.trees.Tree;
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Paths;
 import java.util.Scanner;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -20,7 +19,6 @@ public class Worker extends EC2Node {
     private final AtomicBoolean _should_stop = new AtomicBoolean(false);
     private long _last_activity_time = System.currentTimeMillis();
     private static final long _IDLE_TIMEOUT = 300000;
-    private static final String MODEL_KEY = "models/englishPCFG.ser.gz";
 
     private String tasksQueueUrl;
     private String resultsQueueUrl;
@@ -34,37 +32,7 @@ public class Worker extends EC2Node {
     }
 
     private void downloadAndLoadModel() {
-        try {
-            String localPath = "/opt/dsp-app/englishPCFG.ser.gz";
-            System.out.println("[INFO] Downloading model from S3: " + MODEL_KEY);
-
-            try {
-                java.nio.file.Files.deleteIfExists(Paths.get(localPath));
-            } catch (Exception ignored) {
-            }
-
-            try {
-                s3.getObject(
-                        GetObjectRequest.builder()
-                                .bucket(bucketName)
-                                .key(MODEL_KEY)
-                                .build(),
-                        Paths.get(localPath));
-            } catch (NoSuchKeyException e) {
-                System.err.println("[ERROR] Model file not found in S3 at: " + MODEL_KEY);
-                System.err.println("[ERROR] Ensure model is uploaded to S3 bucket: " + bucketName);
-                throw new RuntimeException("Model file not available in S3", e);
-            }
-
-            System.out.println("[INFO] Loading parser model from: " + localPath);
-            _parser = LexicalizedParser.loadModel(localPath);
-            System.out.println("[INFO] Parser model loaded successfully!");
-
-        } catch (Exception e) {
-            System.err.println("[ERROR] Error downloading/loading model: " + e.getMessage());
-            e.printStackTrace();
-            throw new RuntimeException(e);
-        }
+        _parser = LexicalizedParser.loadModel("edu/stanford/nlp/models/lexparser/englishPCFG.ser.gz");
     }
 
     public void run() {

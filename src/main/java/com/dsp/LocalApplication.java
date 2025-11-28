@@ -27,8 +27,6 @@ public class LocalApplication {
     private final Ec2Client _ec2;
     private final String _client_id;
 
-    private final String _MODEL_PATH = "C:\\Users\\Ori\\Desktop\\DSP\\DSPtask1\\src\\main\\resources\\edu\\stanford\\nlp\\models\\lexparser\\englishPCFG.ser.gz";
-
     public LocalApplication() {
         System.out.println("[INFO] Initializing AWS clients...");
         this._s3 = S3Client.builder().region(region).build();
@@ -57,7 +55,6 @@ public class LocalApplication {
             System.out.println("[INFO] Checking bucket status...");
             create_bucket_if_not_exists();
             System.out.println("[INFO] Uploading NLP model...");
-            upload_file(_MODEL_PATH);
 
             System.out.println("[INFO] Checking if Manager EC2 instance is already running...");
             if (!is_manager_running()) {
