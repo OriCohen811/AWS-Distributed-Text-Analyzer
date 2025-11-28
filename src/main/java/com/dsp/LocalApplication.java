@@ -18,7 +18,7 @@ import java.util.UUID;
 public class LocalApplication {
     private static final String _BUCKET_NAME = "ddsp-text-analysis-bucket-ori-ben";
     private static final String _MANAGER_QUEUE = "manager-input-queue";
-    private static final String _AMI_ID = "ami-00d8cca10b7282885";
+    private static final String _AMI_ID = "ami-0be28ad97137a8e78";
 
     Region region = Region.US_EAST_1;
 
