@@ -78,7 +78,7 @@ public abstract class EC2Node {
                         .queueUrl(queueUrl)
                         .maxNumberOfMessages(1)
                         .waitTimeSeconds(20)
-                        .visibilityTimeout(120)
+                        .visibilityTimeout(600)
                         .build());
     }
 
