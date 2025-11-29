@@ -615,7 +615,8 @@ public class Manager extends EC2Node {
      * 1. Waits for all active tasks to complete (up to 5 minutes timeout)
      * 2. Terminates all Worker instances
      * 3. Shuts down the thread pool executor
-     * 4. Closes the AWS clients (S3, SQS, EC2)
+     * 4. Deletes the SQS queues created by Manager
+     * 5. Closes the AWS clients (S3, SQS, EC2)
      * 
      * If tasks are still active after the timeout, they are abandoned and
      * the shutdown proceeds anyway.
@@ -651,6 +652,9 @@ public class Manager extends EC2Node {
             executor.shutdownNow();
         }
 
+        System.out.println("[INFO][MANAGER] Deleting SQS queues...");
+        deleteQueues();
+
         System.out.println("[INFO][MANAGER] Closing AWS clients...");
         try {
             s3.close();
@@ -679,6 +683,47 @@ public class Manager extends EC2Node {
         }
 
         System.out.println("[INFO][MANAGER] Manager shutdown complete.");
+    }
+
+    /**
+     * Deletes the three SQS queues created by the Manager.
+     * This cleanup ensures no orphaned queues remain after Manager termination.
+     * 
+     * Queues deleted:
+     * - manager-input-queue
+     * - worker-tasks-queue
+     * - worker-results-queue
+     */
+    private void deleteQueues() {
+        try {
+            if (managerQueueUrl != null) {
+                System.out.println("[INFO][MANAGER] Deleting manager-input-queue...");
+                sqs.deleteQueue(b -> b.queueUrl(managerQueueUrl));
+                System.out.println("[INFO][MANAGER] manager-input-queue deleted");
+            }
+        } catch (Exception e) {
+            System.err.println("[ERROR][MANAGER] Failed to delete manager-input-queue: " + e.getMessage());
+        }
+
+        try {
+            if (workerTasksQueueUrl != null) {
+                System.out.println("[INFO][MANAGER] Deleting worker-tasks-queue...");
+                sqs.deleteQueue(b -> b.queueUrl(workerTasksQueueUrl));
+                System.out.println("[INFO][MANAGER] worker-tasks-queue deleted");
+            }
+        } catch (Exception e) {
+            System.err.println("[ERROR][MANAGER] Failed to delete worker-tasks-queue: " + e.getMessage());
+        }
+
+        try {
+            if (workerResultsQueueUrl != null) {
+                System.out.println("[INFO][MANAGER] Deleting worker-results-queue...");
+                sqs.deleteQueue(b -> b.queueUrl(workerResultsQueueUrl));
+                System.out.println("[INFO][MANAGER] worker-results-queue deleted");
+            }
+        } catch (Exception e) {
+            System.err.println("[ERROR][MANAGER] Failed to delete worker-results-queue: " + e.getMessage());
+        }
     }
 
     /************************************************/
