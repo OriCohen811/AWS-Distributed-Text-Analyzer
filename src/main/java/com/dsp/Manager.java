@@ -320,11 +320,13 @@ public class Manager extends EC2Node {
      * - IAM instance profile for AWS permissions
      * - "Role=Worker" tag for identification
      * 
+     * This method is synchronized to prevent race conditions where multiple threads
+     * might read the same worker count and launch duplicate workers.
      * 
      * @param taskId ID of the task requesting Workers (for logging purposes)
      * @param requiredWorkers Total number of Workers needed across all active tasks
      */
-    private void launchWorkersIfNeeded(String taskId, int requiredWorkers) {
+    private synchronized void launchWorkersIfNeeded(String taskId, int requiredWorkers) {
         int currentWorkers = activeWorkers.get();
         int workersToLaunch = Math.max(0, requiredWorkers - currentWorkers);
 
