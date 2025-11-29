@@ -133,16 +133,22 @@ public class LocalApplication {
             System.out.println("[INFO][LOCAL APP] Downloading result summary...");
             download_file(summary_key, output_file);
 
-            if (terminate) {
-                System.out.println("[INFO][LOCAL APP] Sending terminate signal to Manager...");
-                send_message(manager_url, "terminate");
-                Thread.sleep(1000);
-            }
-
         } catch (Exception e) {
             System.err.println("[ERROR][LOCAL APP] LocalApp exception: " + e.getMessage());
             e.printStackTrace();
         } finally {
+            // Send terminate signal in finally block to ensure it's sent even if errors occur
+            if (terminate && manager_url != null) {
+                try {
+                    System.out.println("[INFO][LOCAL APP] Sending terminate signal to Manager...");
+                    send_message(manager_url, "terminate");
+                    Thread.sleep(1000);
+                } catch (Exception e) {
+                    System.err.println("[ERROR][LOCAL APP] Failed to send terminate signal: " + e.getMessage());
+                }
+            }
+
+            // Clean up response queue
             if (response_queue_url != null) {
                 System.out.println("[INFO][LOCAL APP] Deleting response queue...");
                 try {

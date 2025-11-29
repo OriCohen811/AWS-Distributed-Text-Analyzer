@@ -321,8 +321,6 @@ public class Manager extends EC2Node {
      * - IAM instance profile for AWS permissions
      * - "Role=Worker" tag for identification
      * 
-     * Note: AWS account limits (EC2 instance limits, service quotas) may apply.
-     * Request limit increases from AWS if you need to scale beyond default quotas.
      * 
      * @param taskId ID of the task requesting Workers (for logging purposes)
      * @param requiredWorkers Total number of Workers needed across all active tasks
