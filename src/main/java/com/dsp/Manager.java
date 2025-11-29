@@ -11,6 +11,19 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
+/**
+ * Manager is the central coordinator of the distributed text analysis system.
+ * It is responsible for:
+ * - Receiving task requests from multiple LocalApplication clients via SQS
+ * - Dynamically launching and managing Worker EC2 instances based on workload
+ * - Distributing sub-tasks (individual URLs) to Workers
+ * - Collecting results from Workers
+ * - Generating HTML summaries and sending them back to clients
+ * - Managing shutdown and cleanup of all Worker instances
+ * 
+ * The Manager supports multiple concurrent clients and ensures thread-safe operations
+ * using concurrent data structures and atomic variables.
+ */
 public class Manager extends EC2Node {
 
     private static String AMI_ID;
@@ -44,17 +57,38 @@ public class Manager extends EC2Node {
     private String workerTasksQueueUrl;
     private String workerResultsQueueUrl;
 
+    /**
+     * Main entry point for the Manager application.
+     * 
+     * @param args Command line arguments:
+     *             args[0] - Worker AMI ID (required) - The AMI to use when launching Worker instances
+     */
     public static void main(String[] args) {
         if (args.length < 1) {
-            System.err.println("[ERROR] AMI_ID argument required");
-            System.err.println("[ERROR] Usage: java Manager <ami-id>");
+            System.err.println("[ERROR][MANAGER] AMI_ID argument required");
+            System.err.println("[ERROR][MANAGER] Usage: java Manager <ami-id>");
             System.exit(1);
         }
         AMI_ID = args[0];
-        System.out.println("[INFO] Manager starting with Worker AMI: " + AMI_ID);
+        System.out.println("[INFO][MANAGER] Manager starting with Worker AMI: " + AMI_ID);
         new Manager().run();
     }
 
+    /**
+     * Main execution loop of the Manager.
+     * 
+     * Initializes SQS queues, starts two listener threads:
+     * 1. Client Listener - processes incoming task requests from LocalApplications
+     * 2. Worker Result Listener - processes results from Workers
+     * 
+     * Monitors the system state and initiates shutdown when:
+     * - A terminate signal has been received
+     * - All tasks are completed
+     * - No clients are waiting for results
+     * 
+     * After shutdown is triggered, waits for listener threads to complete,
+     * terminates all Workers, and cleans up resources.
+     */
     @Override
     public void run() {
         initialize();
@@ -70,12 +104,12 @@ public class Manager extends EC2Node {
                 Thread.sleep(3000);
 
                 if (!acceptingNewTasks.get() && activeTasks.isEmpty() && activeClients.isEmpty()) {
-                    System.out.println("[INFO] All tasks completed and no clients waiting. Initiating shutdown.");
+                    System.out.println("[INFO][MANAGER] All tasks completed and no clients waiting. Initiating shutdown.");
                     shutdown.set(true);
                 }
 
                 if (!acceptingNewTasks.get()) {
-                    System.out.println("[INFO] Shutdown in progress - Active tasks: "
+                    System.out.println("[INFO][MANAGER] Shutdown in progress - Active tasks: "
                             + activeTasks.size() + ", Active clients: " + activeClients.size());
                 }
 
@@ -95,17 +129,37 @@ public class Manager extends EC2Node {
         }
     }
 
+    /**
+     * Initializes the Manager by creating the required SQS queues:
+     * - manager-input-queue: Receives task requests from LocalApplications
+     * - worker-tasks-queue: Sends individual sub-tasks to Workers
+     * - worker-results-queue: Receives results from Workers
+     * 
+     * If the queues already exist, retrieves their URLs.
+     */
     private void initialize() {
         managerQueueUrl = sqs.createQueue(b -> b.queueName(MANAGER_INPUT_QUEUE)).queueUrl();
         workerTasksQueueUrl = sqs.createQueue(b -> b.queueName(WORKER_TASKS_QUEUE)).queueUrl();
         workerResultsQueueUrl = sqs.createQueue(b -> b.queueName(WORKER_RESULTS_QUEUE)).queueUrl();
 
-        System.out.println("[INFO] Manager initialized.");
-        System.out.println("[INFO] Manager queue: " + managerQueueUrl);
-        System.out.println("[INFO] Worker tasks queue: " + workerTasksQueueUrl);
-        System.out.println("[INFO] Worker results queue: " + workerResultsQueueUrl);
+        System.out.println("[INFO][MANAGER] Manager initialized.");
+        System.out.println("[INFO][MANAGER] Manager queue: " + managerQueueUrl);
+        System.out.println("[INFO][MANAGER] Worker tasks queue: " + workerTasksQueueUrl);
+        System.out.println("[INFO][MANAGER] Worker results queue: " + workerResultsQueueUrl);
     }
 
+    /**
+     * Continuously polls the manager-input-queue for client requests.
+     * Runs in a separate thread until shutdown is triggered.
+     * 
+     * Handles two types of messages:
+     * 1. "terminate" - Sets acceptingNewTasks to false and breaks the loop
+     * 2. Task requests - Format: "{client_id}\t{input_file_key}\t{n}"
+     *                    Processes the request by downloading the input file,
+     *                    creating sub-tasks, and launching Workers as needed
+     * 
+     * If a terminate signal has been received, new task requests are ignored.
+     */
     private void listenForClientRequests() {
         while (!shouldTerminate()) {
             try {
@@ -114,26 +168,26 @@ public class Manager extends EC2Node {
                     continue;
                 }
 
-                System.out.println("[INFO] Received message from client.");
+                System.out.println("[INFO][MANAGER] Received message from client.");
 
                 Message msg = response.messages().get(0);
                 String body = msg.body();
 
-                System.out.println("[INFO] Message body: " + body);
+                System.out.println("[INFO][MANAGER] Message body: " + body);
 
                 if (body.equals("terminate")) {
                     acceptingNewTasks.set(false);
-                    System.out.println("[INFO] Received terminate signal. No more tasks will be accepted.");
+                    System.out.println("[INFO][MANAGER] Received terminate signal. No more tasks will be accepted.");
                     deleteMessage(managerQueueUrl, msg.receiptHandle());
                     break;
 
                 } else if (acceptingNewTasks.get()) {
-                    System.out.println("[INFO] Processing new task from client...");
+                    System.out.println("[INFO][MANAGER] Processing new task from client...");
                     executor.submit(() -> {
                         try {
                             handleClientMessage(body);
                         } catch (Exception e) {
-                            System.err.println("[ERROR] Error handling client message: " + e.getMessage());
+                            System.err.println("[ERROR][MANAGER] Error handling client message: " + e.getMessage());
                             e.printStackTrace();
                         }
                     });
@@ -141,28 +195,43 @@ public class Manager extends EC2Node {
                     deleteMessage(managerQueueUrl, msg.receiptHandle());
 
                 } else {
-                    System.out.println("[INFO] Ignoring task message (shutdown in progress): " + body);
+                    System.out.println("[INFO][MANAGER] Ignoring task message (shutdown in progress): " + body);
                     deleteMessage(managerQueueUrl, msg.receiptHandle());
                 }
 
             } catch (Exception e) {
-                System.err.println("[ERROR] Error in listenForClientRequests: " + e.getMessage());
+                System.err.println("[ERROR][MANAGER] Error in listenForClientRequests: " + e.getMessage());
                 e.printStackTrace();
             }
         }
 
-        System.out.println("[INFO] Client listener thread exiting.");
+        System.out.println("[INFO][MANAGER] Client listener thread exiting.");
     }
 
+    /**
+     * Processes a task request message from a LocalApplication client.
+     * 
+     * Expected message format: "new task\t{input_file_key}\t{n}\t{response_queue_name}"
+     * 
+     * Actions:
+     * 1. Downloads the input file from S3
+     * 2. Parses each line to create sub-tasks (URL + analysis type)
+     * 3. Creates a TaskInfo object to track the task
+     * 4. Sends each sub-task to the worker-tasks-queue
+     * 5. Calculates required number of Workers and launches them if needed
+     * 6. Schedules periodic Worker scaling checks
+     * 
+     * @param msgBody The message body containing task request details
+     */
     private void handleClientMessage(String msgBody) {
         String[] parts = msgBody.split("\t", 4);
         if (parts.length < 4) {
-            System.err.println("[ERROR] Invalid message format: " + msgBody);
+            System.err.println("[ERROR][MANAGER] Invalid message format: " + msgBody);
             return;
         }
 
         if (!parts[0].equals("new task")) {
-            System.err.println("[ERROR] Unknown message type: " + parts[0]);
+            System.err.println("[ERROR][MANAGER] Unknown message type: " + parts[0]);
             return;
         }
 
@@ -171,7 +240,7 @@ public class Manager extends EC2Node {
         String responseQueueName = parts[3];
 
         String taskId = UUID.randomUUID().toString();
-        System.out.println("[INFO] Received new task: " + taskId + " from input file: " + inputKey);
+        System.out.println("[INFO][MANAGER] Received new task: " + taskId + " from input file: " + inputKey);
 
         activeClients.add(responseQueueName);
 
@@ -200,7 +269,7 @@ public class Manager extends EC2Node {
                 }
 
                 if (subtasks.isEmpty()) {
-                    System.err.println("[ERROR] No valid tasks in input file: " + inputKey);
+                    System.err.println("[ERROR][MANAGER] No valid tasks in input file: " + inputKey);
                     activeClients.remove(responseQueueName);
                     String responseQueueUrl = sqs.getQueueUrl(b -> b.queueName(responseQueueName)).queueUrl();
                     sendMessage(responseQueueUrl, "ERROR\tNo valid tasks in input file");
@@ -223,7 +292,7 @@ public class Manager extends EC2Node {
             }
 
         } catch (Exception e) {
-            System.err.println("[ERROR] Error handling client message: " + e.getMessage());
+            System.err.println("[ERROR][MANAGER] Error handling client message: " + e.getMessage());
             e.printStackTrace();
             activeClients.remove(responseQueueName);
             activeTasks.remove(taskId);
@@ -231,18 +300,38 @@ public class Manager extends EC2Node {
         }
     }
 
+    /**
+     * Launches new Worker EC2 instances if needed to meet the required number of Workers.
+     * 
+     * The number of Workers to launch is calculated as:
+     * min(required - current, MAX_WORKERS - current)
+     * 
+     * This ensures:
+     * - We don't exceed the MAX_WORKERS limit (19)
+     * - We only launch as many Workers as needed
+     * 
+     * Each Worker is launched with:
+     * - The specified Worker AMI
+     * - t2.micro instance type
+     * - User data script to start the Worker application
+     * - IAM instance profile for AWS permissions
+     * - "Role=Worker" tag for identification
+     * 
+     * @param taskId ID of the task requesting Workers (for logging purposes)
+     * @param requiredWorkers Total number of Workers needed across all active tasks
+     */
     private void launchWorkersIfNeeded(String taskId, int requiredWorkers) {
         int currentWorkers = activeWorkers.get();
         int workersToLaunch = Math.max(0,
                 Math.min(requiredWorkers - currentWorkers, MAX_WORKERS - currentWorkers));
 
         if (workersToLaunch <= 0) {
-            System.out.println("[INFO] No new workers needed. Current: "
+            System.out.println("[INFO][MANAGER] No new workers needed. Current: "
                     + currentWorkers + ", Required: " + requiredWorkers);
             return;
         }
 
-        System.out.println("[INFO] Launching " + workersToLaunch + " workers for task " + taskId);
+        System.out.println("[INFO][MANAGER] Launching " + workersToLaunch + " workers for task " + taskId);
 
         String userData = Base64.getEncoder().encodeToString(
                 ("#!/bin/bash\ncd /opt/dsp-app\njava -cp worker.jar com.dsp.Worker\n").getBytes());
@@ -272,31 +361,48 @@ public class Manager extends EC2Node {
                     launchedWorkers.add(instanceId);
                     activeWorkers.incrementAndGet();
                     successfulLaunches++;
-                    System.out.println("[INFO] Launched worker instance: " + instanceId);
+                    System.out.println("[INFO][MANAGER] Launched worker instance: " + instanceId);
                 } else {
-                    System.err.println("[ERROR] Failed to launch worker instance: empty response");
+                    System.err.println("[ERROR][MANAGER] Failed to launch worker instance: empty response");
                 }
 
             } catch (Exception e) {
-                System.err.println("[ERROR] Error launching worker: " + e.getMessage());
+                System.err.println("[ERROR][MANAGER] Error launching worker: " + e.getMessage());
             }
         }
 
         if (successfulLaunches > 0) {
-            System.out.println("[INFO] Successfully launched " + successfulLaunches
+            System.out.println("[INFO][MANAGER] Successfully launched " + successfulLaunches
                     + " out of " + workersToLaunch + " workers");
         }
     }
 
+    /**
+     * Sends all sub-tasks for a given task to the worker-tasks-queue.
+     * 
+     * Each sub-task message format: "{taskId}\t{analysisType}\t{url}"
+     * 
+     * @param taskId Unique identifier for the parent task
+     * @param subtasks List of sub-tasks, where each sub-task is [analysisType, url]
+     */
     private void enqueueWorkerSubtasks(String taskId, List<String[]> subtasks) {
         for (String[] subtask : subtasks) {
             String message = taskId + "\t" + subtask[0] + "\t" + subtask[1];
             sendMessage(workerTasksQueueUrl, message);
         }
-        System.out.println("[INFO] Enqueued " + subtasks.size()
+        System.out.println("[INFO][MANAGER] Enqueued " + subtasks.size()
                 + " subtasks for task " + taskId);
     }
 
+    /**
+     * Continuously polls the worker-results-queue for results from Workers.
+     * Runs in a separate thread until shutdown is triggered.
+     * 
+     * Expected message format: "{taskId}\t{analysisType}\t{inputUrl}\t{outputKey}"
+     * 
+     * Each result is processed asynchronously in the thread pool to avoid blocking
+     * the listener thread.
+     */
     private void listenForWorkerResults() {
         try {
             while (!shouldTerminate()) {
@@ -314,7 +420,7 @@ public class Manager extends EC2Node {
                             recordWorkerResult(parts[0], parts[1], parts[2], parts[3]);
                         }
                     } catch (Exception e) {
-                        System.err.println("[ERROR] Error processing worker result: " + e.getMessage());
+                        System.err.println("[ERROR][MANAGER] Error processing worker result: " + e.getMessage());
                     }
                 });
 
@@ -323,33 +429,57 @@ public class Manager extends EC2Node {
 
         } catch (Exception e) {
             if (!shouldTerminate()) {
-                System.err.println("[ERROR] Error in listenForWorkerResults: " + e.getMessage());
+                System.err.println("[ERROR][MANAGER] Error in listenForWorkerResults: " + e.getMessage());
             }
         }
 
-        System.out.println("[INFO] Worker result listener thread exiting.");
+        System.out.println("[INFO][MANAGER] Worker result listener thread exiting.");
     }
 
+    /**
+     * Records a result from a Worker for a specific sub-task.
+     * 
+     * Adds the result to the TaskInfo and checks if all sub-tasks for the task are complete.
+     * If complete, generates the HTML summary, uploads it to S3, sends a DONE message to the client,
+     * and removes the task from activeTasks.
+     * 
+     * @param taskId ID of the parent task
+     * @param analysisType Type of analysis performed (POS/CONST/DEP)
+     * @param inputUrl The URL that was analyzed
+     * @param outputKey S3 key where the result is stored
+     */
     private void recordWorkerResult(String taskId, String analysisType, String inputUrl, String outputKey) {
         TaskInfo task = activeTasks.get(taskId);
 
         if (task != null) {
             synchronized (task) {
                 task.addResult(analysisType, inputUrl, outputKey);
-                System.out.println("[INFO] Recorded result for task " + taskId
+                System.out.println("[INFO][MANAGER] Recorded result for task " + taskId
                         + ": " + inputUrl + " -> " + outputKey);
 
                 if (task.isComplete())
                     finalizeTask(task);
             }
         } else {
-            System.err.println("[ERROR] Result received for unknown task "
+            System.err.println("[ERROR][MANAGER] Result received for unknown task "
                     + taskId + ". Ignoring: " + outputKey);
         }
     }
 
+    /**
+     * Completes a task after all sub-tasks have been processed.
+     * 
+     * Actions:
+     * 1. Generates an HTML summary file containing all results
+     * 2. Uploads the summary to S3
+     * 3. Sends a DONE message to the client's response queue with the S3 key
+     * 4. Removes the task from activeTasks and workerRequirements
+     * 5. Removes the client from activeClients
+     * 
+     * @param task The TaskInfo object representing the completed task
+     */
     private void finalizeTask(TaskInfo task) {
-        System.out.println("[INFO] Finalizing task: " + task.taskId);
+        System.out.println("[INFO][MANAGER] Finalizing task: " + task.taskId);
 
         try {
             String summaryKey = generateSummaryFile(task);
@@ -358,10 +488,10 @@ public class Manager extends EC2Node {
                 String responseQueueUrl = sqs.getQueueUrl(
                         b -> b.queueName(task.responseQueue)).queueUrl();
                 sendMessage(responseQueueUrl, "DONE\t" + summaryKey);
-                System.out.println("[INFO] Task completion message sent to client: " + task.responseQueue);
+                System.out.println("[INFO][MANAGER] Task completion message sent to client: " + task.responseQueue);
 
             } catch (Exception e) {
-                System.err.println("[ERROR] Error sending completion message to client "
+                System.err.println("[ERROR][MANAGER] Error sending completion message to client "
                         + task.responseQueue + ": " + e.getMessage());
             }
 
@@ -369,11 +499,11 @@ public class Manager extends EC2Node {
             workerRequirements.remove(task.taskId);
             activeClients.remove(task.responseQueue);
 
-            System.out.println("[INFO] Task " + task.taskId
+            System.out.println("[INFO][MANAGER] Task " + task.taskId
                     + " finalized with summary: " + summaryKey);
 
         } catch (Exception e) {
-            System.err.println("[ERROR] Error finalizing task "
+            System.err.println("[ERROR][MANAGER] Error finalizing task "
                     + task.taskId + ": " + e.getMessage());
             e.printStackTrace();
 
@@ -383,6 +513,20 @@ public class Manager extends EC2Node {
         }
     }
 
+    /**
+     * Generates an HTML summary file for a completed task.
+     * 
+     * The HTML file contains:
+     * - For each sub-task: analysis type, link to input URL, link to S3 result
+     * 
+     * Format for each line:
+     * {analysisType}: <a href="{inputUrl}">{inputUrl}</a> <a href="{outputUrl}">{outputUrl}</a><br>
+     * 
+     * The summary is uploaded to S3 at "summary/{taskId}.html"
+     * 
+     * @param task The TaskInfo object containing all results
+     * @return The S3 key where the summary file was uploaded
+     */
     private String generateSummaryFile(TaskInfo task) {
         StringBuilder html = new StringBuilder();
 
@@ -412,50 +556,74 @@ public class Manager extends EC2Node {
                     software.amazon.awssdk.core.sync.RequestBody.fromString(html.toString()));
 
         } catch (Exception e) {
-            System.err.println("[ERROR] Error uploading summary file: " + e.getMessage());
+            System.err.println("[ERROR][MANAGER] Error uploading summary file: " + e.getMessage());
         }
 
         return summaryKey;
     }
 
+    /**
+     * Checks if the Manager should terminate.
+     * 
+     * @return true if shutdown has been initiated, false otherwise
+     */
     private boolean shouldTerminate() {
         return shutdown.get();
     }
 
+    /**
+     * Terminates all Worker EC2 instances that were launched by this Manager.
+     * 
+     * Sends a termination request for all instance IDs in the launchedWorkers set,
+     * then clears the set and resets the activeWorkers counter.
+     */
     private void terminateAllWorkers() {
         if (launchedWorkers.isEmpty()) {
-            System.out.println("[INFO] No workers to terminate.");
+            System.out.println("[INFO][MANAGER] No workers to terminate.");
             activeWorkers.set(0);
             return;
         }
 
-        System.out.println("[INFO] Terminating " + launchedWorkers.size() + " workers...");
-        System.out.println("[INFO] Worker instances: " + launchedWorkers);
+        System.out.println("[INFO][MANAGER] Terminating " + launchedWorkers.size() + " workers...");
+        System.out.println("[INFO][MANAGER] Worker instances: " + launchedWorkers);
 
         try {
             ec2.terminateInstances(TerminateInstancesRequest.builder()
                     .instanceIds(launchedWorkers).build());
 
-            System.out.println("[INFO] Termination request sent to "
+            System.out.println("[INFO][MANAGER] Termination request sent to "
                     + launchedWorkers.size() + " workers");
 
             launchedWorkers.clear();
             activeWorkers.set(0);
 
         } catch (Exception e) {
-            System.err.println("[ERROR] Error terminating workers: " + e.getMessage());
+            System.err.println("[ERROR][MANAGER] Error terminating workers: " + e.getMessage());
             e.printStackTrace();
             launchedWorkers.clear();
             activeWorkers.set(0);
         }
     }
 
+    /**
+     * Initiates the Manager shutdown process.
+     * 
+     * Steps:
+     * 1. Waits for all active tasks to complete (up to 5 minutes timeout)
+     * 2. Terminates all Worker instances
+     * 3. Shuts down the thread pool executor
+     * 4. Shuts down the scheduler
+     * 5. Closes the EC2 client
+     * 
+     * If tasks are still active after the timeout, they are abandoned and
+     * the shutdown proceeds anyway.
+     */
     private void shutdownManager() {
-        System.out.println("[INFO] Shutting down Manager...");
+        System.out.println("[INFO][MANAGER] Shutting down Manager...");
 
         long timeout = System.currentTimeMillis() + 300000;
         while (!activeTasks.isEmpty() && System.currentTimeMillis() < timeout) {
-            System.out.println("[INFO] Waiting for " + activeTasks.size() + " active tasks to complete...");
+            System.out.println("[INFO][MANAGER] Waiting for " + activeTasks.size() + " active tasks to complete...");
             try {
                 Thread.sleep(5000);
             } catch (InterruptedException ignored) {
@@ -463,23 +631,23 @@ public class Manager extends EC2Node {
         }
 
         if (!activeTasks.isEmpty()) {
-            System.err.println("[ERROR] " + activeTasks.size()
+            System.err.println("[ERROR][MANAGER] " + activeTasks.size()
                     + " tasks still active after timeout!");
         }
 
         terminateAllWorkers();
 
-        System.out.println("[INFO] Shutting down executor services...");
+        System.out.println("[INFO][MANAGER] Shutting down executor services...");
         executor.shutdown();
         scheduler.shutdown();
 
         try {
             if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
-                System.out.println("[INFO] Executor did not shut down cleanly. Forcing shutdown...");
+                System.out.println("[INFO][MANAGER] Executor did not shut down cleanly. Forcing shutdown...");
                 executor.shutdownNow();
             }
             if (!scheduler.awaitTermination(30, TimeUnit.SECONDS)) {
-                System.out.println("[INFO] Scheduler did not shut down cleanly. Forcing shutdown...");
+                System.out.println("[INFO][MANAGER] Scheduler did not shut down cleanly. Forcing shutdown...");
                 scheduler.shutdownNow();
             }
 
@@ -488,66 +656,112 @@ public class Manager extends EC2Node {
             scheduler.shutdownNow();
         }
 
-        System.out.println("[INFO] Closing AWS clients...");
+        System.out.println("[INFO][MANAGER] Closing AWS clients...");
         try {
             s3.close();
             sqs.close();
             ec2.close();
         } catch (Exception e) {
-            System.err.println("[ERROR] Error closing AWS clients: " + e.getMessage());
+            System.err.println("[ERROR][MANAGER] Error closing AWS clients: " + e.getMessage());
         }
 
-        System.out.println("[INFO] Manager logic shutdown complete.");
+        System.out.println("[INFO][MANAGER] Manager logic shutdown complete.");
 
         try {
             String instanceId = software.amazon.awssdk.regions.internal.util.EC2MetadataUtils.getInstanceId();
-            System.out.println("[INFO] Terminating Manager instance: " + instanceId);
+            System.out.println("[INFO][MANAGER] Terminating Manager instance: " + instanceId);
 
             Ec2Client ec2Local = Ec2Client.builder().region(region).build();
             ec2Local.terminateInstances(TerminateInstancesRequest.builder()
                     .instanceIds(instanceId).build());
             ec2Local.close();
 
-            System.out.println("[INFO] Termination request sent for Manager instance.");
+            System.out.println("[INFO][MANAGER] Termination request sent for Manager instance.");
 
         } catch (Exception e) {
-            System.err.println("[ERROR] Failed to self-terminate Manager instance: " + e.getMessage());
+            System.err.println("[ERROR][MANAGER] Failed to self-terminate Manager instance: " + e.getMessage());
             e.printStackTrace();
         }
 
-        System.out.println("[INFO] Manager shutdown complete.");
+        System.out.println("[INFO][MANAGER] Manager shutdown complete.");
     }
 
+    /************************************************/
+    /*              TaskInfo Class                  */
+    /************************************************/
+
+    /**
+     * Represents a client task consisting of multiple sub-tasks.
+     * Thread-safe for concurrent result collection.
+     */
     private static class TaskInfo {
         final String taskId;
         final int totalSubtasks;
         final String responseQueue;
         final List<SubTaskResult> results = Collections.synchronizedList(new ArrayList<>());
 
+        /**
+         * Creates a new TaskInfo.
+         * 
+         * @param id Unique identifier for this task
+         * @param total Total number of sub-tasks expected
+         * @param resp Name of the SQS queue to send completion message to
+         */
         TaskInfo(String id, int total, String resp) {
             this.taskId = id;
             this.totalSubtasks = total;
             this.responseQueue = resp;
         }
 
+        /**
+         * Adds a result from a completed sub-task.
+         * 
+         * @param type Analysis type (POS/CONST/DEP)
+         * @param inputUrl The URL that was analyzed
+         * @param outputKey S3 key where the result is stored
+         */
         void addResult(String type, String inputUrl, String outputKey) {
             results.add(new SubTaskResult(type, inputUrl, outputKey));
         }
 
+        /**
+         * Checks if all sub-tasks have been completed.
+         * 
+         * @return true if the number of results equals or exceeds totalSubtasks
+         */
         boolean isComplete() {
             return results.size() >= totalSubtasks;
         }
 
+        /**
+         * Returns a copy of all collected results.
+         * 
+         * @return A new list containing all SubTaskResult objects
+         */
         List<SubTaskResult> getResults() {
             return new ArrayList<>(results);
         }
     }
 
+    /************************************************/
+    /*           SubTaskResult Class                */
+    /************************************************/
+
+    /**
+     * Represents the result of a single sub-task (one URL + one analysis type).
+     */
     private static class SubTaskResult {
         final String analysisType;
         final String inputUrl;
         final String outputKey;
 
+        /**
+         * Creates a new SubTaskResult.
+         * 
+         * @param t Analysis type (POS/CONST/DEP)
+         * @param u Input URL that was analyzed
+         * @param k S3 key where the result is stored
+         */
         SubTaskResult(String t, String u, String k) {
             this.analysisType = t;
             this.inputUrl = u;

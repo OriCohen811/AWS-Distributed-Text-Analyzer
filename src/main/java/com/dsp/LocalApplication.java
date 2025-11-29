@@ -15,10 +15,21 @@ import java.nio.file.Paths;
 import java.util.Base64;
 import java.util.UUID;
 
+/**
+ * LocalApplication is the client-side component of the distributed text analysis system.
+ * It orchestrates the workflow by:
+ * - Checking if a Manager instance is running, starting one if needed
+ * - Uploading input files to S3
+ * - Sending task requests to the Manager via SQS
+ * - Waiting for task completion
+ * - Downloading and saving the final HTML summary
+ * 
+ * Multiple LocalApplication instances can run concurrently, each with a unique client ID.
+ */
 public class LocalApplication {
-    private static final String _BUCKET_NAME = "ddsp-text-analysis-bucket-ori-ben";
+    private static final String _BUCKET_NAME = "dsp-task1-text-analyzer-ben-ori";
     private static final String _MANAGER_QUEUE = "manager-input-queue";
-    private static final String _AMI_ID = "ami-00d8cca10b7282885";
+    private static final String _AMI_ID = "ami-02189d9f69b3a3ca3";
 
     Region region = Region.US_EAST_1;
 
@@ -27,20 +38,32 @@ public class LocalApplication {
     private final Ec2Client _ec2;
     private final String _client_id;
 
-    private final String _MODEL_PATH = "C:\\Users\\Ori\\Desktop\\DSP\\DSPtask1\\src\\main\\resources\\edu\\stanford\\nlp\\models\\lexparser\\englishPCFG.ser.gz";
-
+    /**
+     * Constructs a new LocalApplication instance.
+     * Initializes AWS clients (S3, SQS, EC2) for the US-EAST-1 region and generates
+     * a unique client ID for this application instance.
+     */
     public LocalApplication() {
-        System.out.println("[INFO] Initializing AWS clients...");
+        System.out.println("[INFO][LOCAL APP] Initializing AWS clients...");
         this._s3 = S3Client.builder().region(region).build();
         this._sqs = SqsClient.builder().region(region).build();
         this._ec2 = Ec2Client.builder().region(region).build();
         this._client_id = UUID.randomUUID().toString();
-        System.out.println("[INFO] Initialization complete.");
+        System.out.println("[INFO][LOCAL APP] Initialization complete.");
     }
 
+    /**
+     * Main entry point for the LocalApplication.
+     * 
+     * @param args Command line arguments:
+     *             args[0] - input file path (containing URLs and analysis types)
+     *             args[1] - output file path (where to save the HTML summary)
+     *             args[2] - n: number of files per worker
+     *             args[3] - (optional) "terminate" flag to shut down Manager after completion
+     */
     public static void main(String[] args) {
         if (args.length < 3) {
-            System.err.println("[ERROR] Usage: java LocalApplication inputFile outputFile n [terminate]");
+            System.err.println("[ERROR][LOCAL APP] Usage: java LocalApplication inputFile outputFile n [terminate]");
             return;
         }
 
@@ -49,34 +72,51 @@ public class LocalApplication {
                 args.length > 3 && args[3].equals("terminate"));
     }
 
+    /**
+     * Executes the main workflow of the LocalApplication.
+     * This method orchestrates the entire process:
+     * 1. Creates S3 bucket if it doesn't exist
+     * 2. Uploads NLP model to S3
+     * 3. Checks if Manager is running, starts it if not
+     * 4. Uploads input file to S3
+     * 5. Creates a unique response queue for this client
+     * 6. Sends task message to Manager
+     * 7. Waits for completion message
+     * 8. Downloads result summary
+     * 9. Optionally sends terminate signal to Manager
+     * 10. Cleans up resources (deletes response queue, closes AWS clients)
+     * 
+     * @param input_file Path to the input file containing URLs and analysis types
+     * @param output_file Path where the HTML summary will be saved
+     * @param n Number of files a single worker should process
+     * @param terminate If true, sends a terminate signal to Manager after completion
+     */
     public void run(String input_file, String output_file, int n, boolean terminate) {
         String response_queue_url = null;
         String manager_url = null;
 
         try {
-            System.out.println("[INFO] Checking bucket status...");
+            System.out.println("[INFO][LOCAL APP] Checking bucket status...");
             create_bucket_if_not_exists();
-            System.out.println("[INFO] Uploading NLP model...");
-            upload_file(_MODEL_PATH);
 
-            System.out.println("[INFO] Checking if Manager EC2 instance is already running...");
+            System.out.println("[INFO][LOCAL APP] Checking if Manager EC2 instance is already running...");
             if (!is_manager_running()) {
-                System.out.println("[INFO] Manager not running. Launching new instance...");
+                System.out.println("[INFO][LOCAL APP] Manager not running. Launching new instance...");
                 start_manager();
-                System.out.println("[INFO] Waiting for Manager to boot...");
+                System.out.println("[INFO][LOCAL APP] Waiting for Manager to boot...");
                 Thread.sleep(30000);
             } else {
-                System.out.println("[INFO] Manager instance already running.");
+                System.out.println("[INFO][LOCAL APP] Manager instance already running.");
             }
 
-            System.out.println("[INFO] Ensuring Manager queue exists...");
+            System.out.println("[INFO][LOCAL APP] Ensuring Manager queue exists...");
             manager_url = create_queue(_MANAGER_QUEUE);
 
-            System.out.println("[INFO] Uploading input file to S3: " + input_file);
+            System.out.println("[INFO][LOCAL APP] Uploading input file to S3: " + input_file);
             String input_key = upload_file(input_file);
 
             String response_queue_name = "response-" + _client_id;
-            System.out.println("[INFO] Creating response queue: " + response_queue_name);
+            System.out.println("[INFO][LOCAL APP] Creating response queue: " + response_queue_name);
             response_queue_url = create_queue(response_queue_name);
 
             String msg = "new task\t" +
@@ -84,62 +124,73 @@ public class LocalApplication {
                     n + "\t" +
                     response_queue_name;
 
-            System.out.println("[INFO] Sending new task message to Manager...");
+            System.out.println("[INFO][LOCAL APP] Sending new task message to Manager...");
             send_message(manager_url, msg);
 
-            System.out.println("[INFO] Waiting for task completion...");
+            System.out.println("[INFO][LOCAL APP] Waiting for task completion...");
             String summary_key = wait_for_completion(response_queue_url);
 
-            System.out.println("[INFO] Downloading result summary...");
+            System.out.println("[INFO][LOCAL APP] Downloading result summary...");
             download_file(summary_key, output_file);
 
             if (terminate) {
-                System.out.println("[INFO] Sending terminate signal to Manager...");
+                System.out.println("[INFO][LOCAL APP] Sending terminate signal to Manager...");
                 send_message(manager_url, "terminate");
                 Thread.sleep(1000);
             }
 
         } catch (Exception e) {
-            System.err.println("[ERROR] LocalApp exception: " + e.getMessage());
+            System.err.println("[ERROR][LOCAL APP] LocalApp exception: " + e.getMessage());
             e.printStackTrace();
         } finally {
             if (response_queue_url != null) {
-                System.out.println("[INFO] Deleting response queue...");
+                System.out.println("[INFO][LOCAL APP] Deleting response queue...");
                 try {
                     _sqs.deleteQueue(DeleteQueueRequest.builder()
                             .queueUrl(response_queue_url)
                             .build());
-                    System.out.println("[INFO] Response queue deleted");
+                    System.out.println("[INFO][LOCAL APP] Response queue deleted");
                 } catch (Exception ignored) {
-                    System.out.println("[WARN] Failed to delete response queue (ignored)");
+                    System.out.println("[WARN][LOCAL APP] Failed to delete response queue (ignored)");
                 }
             }
 
-            System.out.println("[INFO] Shutting down AWS clients...");
+            System.out.println("[INFO][LOCAL APP] Shutting down AWS clients...");
             try {
                 _s3.close();
                 _sqs.close();
                 _ec2.close();
-                System.out.println("[INFO] Clients closed.");
+                System.out.println("[INFO][LOCAL APP] Clients closed.");
             } catch (Exception ignored) {
-                System.out.println("[WARN] Error closing AWS clients (ignored)");
+                System.out.println("[WARN][LOCAL APP] Error closing AWS clients (ignored)");
             }
         }
     }
 
+    /**
+     * Checks if the S3 bucket exists, and creates it if it doesn't.
+     * Uses headBucket API call to check existence. If NoSuchBucketException
+     * is thrown, creates the bucket.
+     */
     private void create_bucket_if_not_exists() {
         try {
             _s3.headBucket(HeadBucketRequest.builder().bucket(_BUCKET_NAME).build());
-            System.out.println("[INFO] Bucket already exists: " + _BUCKET_NAME);
+            System.out.println("[INFO][LOCAL APP] Bucket already exists: " + _BUCKET_NAME);
         } catch (NoSuchBucketException e) {
-            System.out.println("[INFO] Bucket does not exist. Creating bucket: " + _BUCKET_NAME);
+            System.out.println("[INFO][LOCAL APP] Bucket does not exist. Creating bucket: " + _BUCKET_NAME);
             _s3.createBucket(CreateBucketRequest.builder().bucket(_BUCKET_NAME).build());
-            System.out.println("[INFO] Bucket created successfully.");
+            System.out.println("[INFO][LOCAL APP] Bucket created successfully.");
         }
     }
 
+    /**
+     * Checks if a Manager EC2 instance is currently running.
+     * Queries EC2 for instances with tag "Role=Manager" and state "running".
+     * 
+     * @return true if at least one Manager instance is running, false otherwise
+     */
     private boolean is_manager_running() {
-        System.out.println("[INFO] Checking EC2 instances with tag Role=Manager...");
+        System.out.println("[INFO][LOCAL APP] Checking EC2 instances with tag Role=Manager...");
         DescribeInstancesResponse r = _ec2.describeInstances(
                 DescribeInstancesRequest.builder()
                         .filters(
@@ -148,12 +199,29 @@ public class LocalApplication {
                         .build());
 
         boolean running = !r.reservations().isEmpty();
-        System.out.println("[INFO] Manager running: " + running);
+        System.out.println("[INFO][LOCAL APP] Manager running: " + running);
         return running;
     }
 
+    /**
+     * Launches a new Manager EC2 instance.
+     * Creates and runs an EC2 instance with:
+     * - t2.micro instance type
+     * - Specified AMI containing the Manager application
+     * - IAM instance profile with necessary permissions
+     * - User data script to download and run the Manager JAR from S3
+     * - "Role=Manager" tag for identification
+     * 
+     * The user data script:
+     * 1. Updates the system
+     * 2. Installs Java 21
+     * 3. Downloads the Manager JAR from S3
+     * 4. Runs the Manager application
+     * 
+     * @throws Ec2Exception if the instance launch fails
+     */
     private void start_manager() {
-        System.out.println("[INFO] Starting new Manager EC2 instance...");
+        System.out.println("[INFO][LOCAL APP] Starting new Manager EC2 instance...");
 
         String user_data = Base64.getEncoder().encodeToString(
                 ("#!/bin/bash\ncd /opt/dsp-app\njava -cp manager.jar com.dsp.Manager " + _AMI_ID + "\n").getBytes());
@@ -179,43 +247,59 @@ public class LocalApplication {
             throw new RuntimeException("[ERROR] Failed to start Manager instance.");
         }
 
-        System.out.println("[INFO] Manager EC2 instance launched successfully.");
+        System.out.println("[INFO][LOCAL APP] Manager EC2 instance launched successfully.");
     }
 
+    /**
+     * Uploads a file from the local file system to S3.
+     * The file is stored with its original name as the key.
+     * 
+     * @param path Local file system path to the file to upload
+     * @return The S3 key where the file was stored
+     */
     private String upload_file(String path) {
         Path filePath = Paths.get(path);
         String fileName = filePath.getFileName().toString();
 
-        String key = fileName.equals("englishPCFG.ser.gz")
-                ? "models/" + fileName
-                : fileName;
-
-        System.out.println("[INFO] Uploading file to S3: " + key);
+        System.out.println("[INFO][LOCAL APP] Uploading file to S3: " + fileName);
 
         _s3.putObject(
                 PutObjectRequest.builder()
                         .bucket(_BUCKET_NAME)
-                        .key(key)
+                        .key(fileName)
                         .build(),
                 RequestBody.fromFile(filePath));
 
-        System.out.println("[INFO] Upload completed: " + key);
+        System.out.println("[INFO][LOCAL APP] Upload completed: " + fileName);
 
-        return key;
+        return fileName;
     }
 
+    /**
+     * Creates an SQS queue with the specified name.
+     * If the queue already exists, returns the URL of the existing queue.
+     * 
+     * @param name Name of the queue to create
+     * @return URL of the created (or existing) queue
+     */
     private String create_queue(String name) {
-        System.out.println("[INFO] Creating SQS queue: " + name);
+        System.out.println("[INFO][LOCAL APP] Creating SQS queue: " + name);
 
         CreateQueueResponse resp = _sqs.createQueue(
                 CreateQueueRequest.builder().queueName(name).build());
 
-        System.out.println("[INFO] Queue created: " + resp.queueUrl());
+        System.out.println("[INFO][LOCAL APP] Queue created: " + resp.queueUrl());
         return resp.queueUrl();
     }
 
+    /**
+     * Sends a message to the specified SQS queue.
+     * 
+     * @param queue_url URL of the target SQS queue
+     * @param msg Message content to send
+     */
     private void send_message(String queue_url, String msg) {
-        System.out.println("[INFO] Sending message to queue: " + queue_url);
+        System.out.println("[INFO][LOCAL APP] Sending message to queue: " + queue_url);
 
         _sqs.sendMessage(
                 SendMessageRequest.builder()
@@ -223,11 +307,21 @@ public class LocalApplication {
                         .messageBody(msg)
                         .build());
 
-        System.out.println("[INFO] Message sent.");
+        System.out.println("[INFO][LOCAL APP] Message sent.");
     }
 
+    /**
+     * Polls the response queue until a DONE message is received from the Manager.
+     * Uses long polling (20 seconds) to reduce API calls and improve efficiency.
+     * 
+     * Expected message format: "DONE\t{s3_summary_key}"
+     * 
+     * @param queue_url URL of the response queue to poll
+     * @return The S3 key where the result summary file is stored
+     * @throws RuntimeException if the message format is invalid or doesn't start with "DONE"
+     */
     private String wait_for_completion(String queue_url) {
-        System.out.println("[INFO] Waiting for DONE message...");
+        System.out.println("[INFO][LOCAL APP] Waiting for DONE message...");
 
         while (true) {
             ReceiveMessageResponse req = _sqs.receiveMessage(
@@ -239,41 +333,53 @@ public class LocalApplication {
                             .build());
 
             if (req.messages().isEmpty()) {
-                System.out.println("[INFO] No message yet... polling again...");
+                System.out.println("[INFO][LOCAL APP] No message yet... polling again...");
                 continue;
             }
 
             Message msg = req.messages().get(0);
             String body = msg.body();
 
-            System.out.println("[INFO] Received message: " + body);
+            System.out.println("[INFO][LOCAL APP] Received message: " + body);
 
             String[] parts = body.split("\t", 2);
             if (parts.length < 2) {
-                System.out.println("[WARN] Malformed message, ignoring.");
+                System.out.println("[WARN][LOCAL APP] Malformed message, ignoring.");
                 continue;
             }
 
             if (parts[0].equals("DONE")) {
                 String key = parts[1];
-                System.out.println("[INFO] Task completed. Summary key: " + key);
+                System.out.println("[INFO][LOCAL APP] Task completed. Summary key: " + key);
                 delete_message(queue_url, msg.receiptHandle());
                 return key;
             }
         }
     }
 
+    /**
+     * Deletes a message from the specified SQS queue.
+     * 
+     * @param queue URL of the SQS queue
+     * @param handle Receipt handle of the message to delete (obtained when receiving the message)
+     */
     private void delete_message(String queue, String handle) {
-        System.out.println("[INFO] Deleting message from queue...");
+        System.out.println("[INFO][LOCAL APP] Deleting message from queue...");
         _sqs.deleteMessage(DeleteMessageRequest.builder()
                 .queueUrl(queue)
                 .receiptHandle(handle)
                 .build());
-        System.out.println("[INFO] Message deleted.");
+        System.out.println("[INFO][LOCAL APP] Message deleted.");
     }
 
+    /**
+     * Downloads a file from S3 to the local file system.
+     * 
+     * @param key S3 key (object name) of the file to download
+     * @param output_path Local file system path where the file should be saved
+     */
     private void download_file(String key, String output_path) {
-        System.out.println("[INFO] Downloading S3 object: " + key + " to " + output_path);
+        System.out.println("[INFO][LOCAL APP] Downloading S3 object: " + key + " to " + output_path);
 
         _s3.getObject(
                 GetObjectRequest.builder()
@@ -282,6 +388,6 @@ public class LocalApplication {
                         .build(),
                 Paths.get(output_path));
 
-        System.out.println("[INFO] Download complete.");
+        System.out.println("[INFO][LOCAL APP] Download complete.");
     }
 }

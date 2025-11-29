@@ -6,82 +6,117 @@ import software.amazon.awssdk.core.sync.RequestBody;
 
 import edu.stanford.nlp.parser.lexparser.LexicalizedParser;
 import edu.stanford.nlp.trees.Tree;
+import edu.stanford.nlp.trees.GrammaticalStructure;
+import edu.stanford.nlp.trees.GrammaticalStructureFactory;
+import edu.stanford.nlp.trees.PennTreebankLanguagePack;
+import edu.stanford.nlp.trees.TreebankLanguagePack;
 
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Paths;
 import java.util.Scanner;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * Worker is a processing node in the distributed text analysis system.
+ * Each Worker:
+ * - Loads the Stanford NLP parser model from the classpath (packaged in the JAR)
+ * - Continuously polls the worker-tasks-queue for sub-tasks
+ * - Downloads text content from URLs
+ * - Performs POS (Part-of-Speech), CONST (Constituency), or DEP (Dependency) parsing
+ * - Uploads results to S3
+ * - Sends completion messages to the worker-results-queue
+ * - Self-terminates after 5 minutes of idleness
+ * 
+ * Workers are dynamically launched and terminated by the Manager.
+ */
 public class Worker extends EC2Node {
 
-    private LexicalizedParser _parser;
+    /************************************************/
+    /*       GLOBAL SINGLETON MODELS                */
+    /************************************************/
+    
+    private static LexicalizedParser PARSER;
+    private static GrammaticalStructureFactory GSF;
+
     private final AtomicBoolean _should_stop = new AtomicBoolean(false);
     private long _last_activity_time = System.currentTimeMillis();
     private static final long _IDLE_TIMEOUT = 300000;
-    private static final String MODEL_KEY = "models/englishPCFG.ser.gz";
+    private static final String MODEL_PATH = "edu/stanford/nlp/models/lexparser/englishPCFG.ser.gz";
 
     private String tasksQueueUrl;
     private String resultsQueueUrl;
 
+    /**
+     * Main entry point for the Worker application.
+     * 
+     * @param args Command line arguments (not used)
+     */
     public static void main(String[] args) {
         new Worker().run();
     }
 
+    /**
+     * Constructs a new Worker instance.
+     * Initializes AWS clients via the EC2Node superclass.
+     */
     public Worker() {
         super();
     }
 
-    private void downloadAndLoadModel() {
-        try {
-            String localPath = "/opt/dsp-app/englishPCFG.ser.gz";
-            System.out.println("[INFO] Downloading model from S3: " + MODEL_KEY);
-
+    /**
+     * Initializes the Stanford NLP parser model and grammatical structure factory.
+     * This method is synchronized to ensure the models are loaded only once across all threads.
+     * 
+     * The model is loaded from the resources directory: edu/stanford/nlp/models/lexparser/englishPCFG.ser.gz
+     * The GSF (GrammaticalStructureFactory) is used for accurate dependency parsing.
+     * 
+     * @throws RuntimeException if the model file cannot be loaded
+     */
+    private static synchronized void initModels() {
+        if (PARSER == null) {
             try {
-                java.nio.file.Files.deleteIfExists(Paths.get(localPath));
-            } catch (Exception ignored) {
+                System.out.println("[INFO][WORKER] Loading Stanford NLP model (this may take time)...");
+                PARSER = LexicalizedParser.loadModel(MODEL_PATH);
+                TreebankLanguagePack tlp = new PennTreebankLanguagePack();
+                GSF = tlp.grammaticalStructureFactory();
+                System.out.println("[INFO][WORKER] Model loaded successfully.");
+
+            } catch (Exception e) {
+                System.err.println("[ERROR][WORKER] Error loading model: " + e.getMessage());
+                e.printStackTrace();
+                throw new RuntimeException("Failed to load NLP model from classpath", e);
             }
-
-            try {
-                s3.getObject(
-                        GetObjectRequest.builder()
-                                .bucket(bucketName)
-                                .key(MODEL_KEY)
-                                .build(),
-                        Paths.get(localPath));
-            } catch (NoSuchKeyException e) {
-                System.err.println("[ERROR] Model file not found in S3 at: " + MODEL_KEY);
-                System.err.println("[ERROR] Ensure model is uploaded to S3 bucket: " + bucketName);
-                throw new RuntimeException("Model file not available in S3", e);
-            }
-
-            System.out.println("[INFO] Loading parser model from: " + localPath);
-            _parser = LexicalizedParser.loadModel(localPath);
-            System.out.println("[INFO] Parser model loaded successfully!");
-
-        } catch (Exception e) {
-            System.err.println("[ERROR] Error downloading/loading model: " + e.getMessage());
-            e.printStackTrace();
-            throw new RuntimeException(e);
         }
     }
 
+    /**
+     * Main execution loop of the Worker.
+     * 
+     * Process:
+     * 1. Initializes the NLP models from the classpath (packaged in JAR)
+     * 2. Gets URLs for worker-tasks-queue and worker-results-queue
+     * 3. Continuously polls for tasks until:
+     *    - A stop signal is received (not currently implemented)
+     *    - Idle timeout is reached (5 minutes without processing a task)
+     * 4. For each received task message, calls process_message()
+     * 5. On shutdown, attempts to self-terminate the EC2 instance
+     */
     public void run() {
         try {
-            downloadAndLoadModel();
+            initModels();
 
             tasksQueueUrl = sqs.getQueueUrl(b -> b.queueName("worker-tasks-queue")).queueUrl();
             resultsQueueUrl = sqs.getQueueUrl(b -> b.queueName("worker-results-queue")).queueUrl();
 
-            System.out.println("[INFO] Worker started. Tasks queue: " + tasksQueueUrl);
-            System.out.println("[INFO] Results queue: " + resultsQueueUrl);
+            System.out.println("[INFO][WORKER] Worker started. Tasks queue: " + tasksQueueUrl);
+            System.out.println("[INFO][WORKER] Results queue: " + resultsQueueUrl);
 
             while (!_should_stop.get()) {
                 long currentTime = System.currentTimeMillis();
 
                 if (currentTime - _last_activity_time > _IDLE_TIMEOUT) {
-                    System.out.println("[INFO] Worker idle timeout reached. Shutting down.");
+                    System.out.println("[INFO][WORKER] Worker idle timeout reached. Shutting down.");
                     break;
                 }
 
@@ -98,27 +133,45 @@ public class Worker extends EC2Node {
                     try {
                         process_message(message, tasksQueueUrl, resultsQueueUrl);
                     } catch (Exception e) {
-                        System.err.println("[ERROR] Error processing message: " + e.getMessage());
+                        System.err.println("[ERROR][WORKER] Error processing message: " + e.getMessage());
                         e.printStackTrace();
                     }
 
                     deleteMessage(tasksQueueUrl, message.receiptHandle());
 
                 } catch (Exception e) {
-                    System.err.println("[ERROR] Error receiving message: " + e.getMessage());
+                    System.err.println("[ERROR][WORKER] Error receiving message: " + e.getMessage());
                 }
             }
 
         } catch (Exception e) {
-            System.err.println("[ERROR] Worker error: " + e.getMessage());
+            System.err.println("[ERROR][WORKER] Worker error: " + e.getMessage());
             e.printStackTrace();
         } finally {
             s3.close();
             sqs.close();
-            System.out.println("[INFO] Worker shutdown complete.");
+            System.out.println("[INFO][WORKER] Worker shutdown complete.");
         }
     }
 
+    /**
+     * Processes a single task message from the worker-tasks-queue.
+     * 
+     * Expected message format: "{taskId}\t{analysisType}\t{fileUrl}"
+     * 
+     * Steps:
+     * 1. Downloads text from the URL
+     * 2. Performs the requested analysis (POS, CONST, or DEP)
+     * 3. Uploads the result to S3
+     * 4. Sends a completion message to the worker-results-queue
+     * 
+     * If an error occurs, uploads an error message to S3 and sends the error key
+     * to the results queue instead.
+     * 
+     * @param message The SQS message containing the task details
+     * @param tasks_queue_url URL of the tasks queue (for deleting the message)
+     * @param results_queue_url URL of the results queue (for sending completion messages)
+     */
     private void process_message(Message message,
             String tasks_queue_url,
             String results_queue_url) {
@@ -126,7 +179,7 @@ public class Worker extends EC2Node {
         String[] parts = body.split("\t", 3);
 
         if (parts.length < 3) {
-            System.err.println("[ERROR] Invalid message format: " + body);
+            System.err.println("[ERROR][WORKER] Invalid message format: " + body);
             return;
         }
 
@@ -134,7 +187,7 @@ public class Worker extends EC2Node {
         String analysisType = parts[1];
         String fileUrl = parts[2];
 
-        System.out.println("[INFO] Processing task: " + taskId + ", type: " + analysisType + ", url: " + fileUrl);
+        System.out.println("[INFO][WORKER] Processing task: " + taskId + ", type: " + analysisType + ", url: " + fileUrl);
 
         try {
             String text = download_text(fileUrl);
@@ -144,10 +197,10 @@ public class Worker extends EC2Node {
             String resultMsg = taskId + "\t" + analysisType + "\t" + fileUrl + "\t" + outputKey;
             sendMessage(results_queue_url, resultMsg);
 
-            System.out.println("[INFO] Task " + taskId + " completed successfully.");
+            System.out.println("[INFO][WORKER] Task " + taskId + " completed successfully.");
 
         } catch (Exception e) {
-            System.err.println("[ERROR] Error processing task " + taskId + ": " + e.getMessage());
+            System.err.println("[ERROR][WORKER] Error processing task " + taskId + ": " + e.getMessage());
             e.printStackTrace();
 
             try {
@@ -155,13 +208,22 @@ public class Worker extends EC2Node {
                 String resultMsg = taskId + "\t" + analysisType + "\t" + fileUrl + "\t" + errorKey;
                 sendMessage(results_queue_url, resultMsg);
             } catch (Exception ex) {
-                System.err.println("[ERROR] Failed to send error message: " + ex.getMessage());
+                System.err.println("[ERROR][WORKER] Failed to send error message: " + ex.getMessage());
             }
         }
     }
 
+    /**
+     * Downloads text content from a given URL.
+     * 
+     * Uses a 10-second timeout for both connection and reading.
+     * 
+     * @param url_string The URL to download text from
+     * @return The text content from the URL
+     * @throws Exception if the download fails or times out
+     */
     private String download_text(String url_string) throws Exception {
-        System.out.println("[INFO] Downloading text from: " + url_string);
+        System.out.println("[INFO][WORKER] Downloading text from: " + url_string);
 
         URL url = new URL(url_string);
         URLConnection connection = url.openConnection();
@@ -178,13 +240,25 @@ public class Worker extends EC2Node {
         String text = content.toString();
         if (text.length() > 100000) {
             text = text.substring(0, 100000);
-            System.out.println("[INFO] Text truncated to 100KB");
+            System.out.println("[INFO][WORKER] Text truncated to 100KB");
         }
 
-        System.out.println("[INFO] Downloaded " + text.length() + " characters");
+        System.out.println("[INFO][WORKER] Downloaded " + text.length() + " characters");
         return text;
     }
 
+    /**
+     * Runs the requested NLP analysis on the given text.
+     * 
+     * Supported analysis types:
+     * - POS: Part-of-Speech tagging
+     * - CONSTITUENCY: Constituency parsing (phrase structure)
+     * - DEPENDENCY: Dependency parsing (grammatical relations)
+     * 
+     * @param type Type of analysis (POS, CONSTITUENCY, or DEPENDENCY)
+     * @param text The text to analyze
+     * @return Analysis results as a string, or an error message if analysis fails
+     */
     private String run_analysis(String type, String text) {
         StringBuilder result = new StringBuilder();
 
@@ -209,6 +283,18 @@ public class Worker extends EC2Node {
         return result.toString();
     }
 
+    /**
+     * Performs Part-of-Speech (POS) tagging on the text.
+     * 
+     * Splits the text into sentences and parses each one to extract POS tags.
+     * Processes up to 50 sentences to avoid excessive processing time.
+     * 
+     * Output format for each sentence:
+     * word1/TAG1 word2/TAG2 word3/TAG3 ...
+     * 
+     * @param text The text to analyze
+     * @return POS-tagged text, one sentence per line
+     */
     private String analyzePOS(String text) {
         StringBuilder output = new StringBuilder();
         String[] sentences = text.split("[.!?]+");
@@ -223,7 +309,7 @@ public class Worker extends EC2Node {
                 continue;
 
             try {
-                Tree parse = _parser.parse(sentence);
+                Tree parse = PARSER.parse(sentence);
                 output.append(sentence).append("\n");
                 output.append(parse.taggedYield()).append("\n\n");
                 count++;
@@ -234,6 +320,21 @@ public class Worker extends EC2Node {
         return output.toString();
     }
 
+    /**
+     * Performs Constituency parsing (phrase structure analysis) on the text.
+     * 
+     * Splits the text into sentences and generates a constituency parse tree for each.
+     * Processes up to 20 sentences to avoid excessive processing time.
+     * 
+     * Output format for each sentence:
+     * {sentence}
+     * {tree structure}
+     * 
+     * The tree shows the hierarchical phrase structure (NP, VP, S, etc.)
+     * 
+     * @param text The text to analyze
+     * @return Constituency parse trees, one per sentence
+     */
     private String analyzeConstituency(String text) {
         StringBuilder output = new StringBuilder();
         String[] sentences = text.split("[.!?]+");
@@ -248,7 +349,7 @@ public class Worker extends EC2Node {
                 continue;
 
             try {
-                Tree parse = _parser.parse(sentence);
+                Tree parse = PARSER.parse(sentence);
                 output.append(sentence).append("\n");
                 output.append(parse.toString()).append("\n\n");
                 count++;
@@ -259,6 +360,22 @@ public class Worker extends EC2Node {
         return output.toString();
     }
 
+    /**
+     * Performs Dependency parsing (grammatical relations analysis) on the text.
+     * 
+     * Splits the text into sentences and generates dependency relations for each.
+     * Processes up to 30 sentences to avoid excessive processing time.
+     * Uses GrammaticalStructureFactory to produce accurate typed dependencies.
+     * 
+     * Output format for each sentence:
+     * {sentence}
+     * {dependency relations}
+     * 
+     * Dependencies show grammatical relationships like subject, object, modifier, etc.
+     * 
+     * @param text The text to analyze
+     * @return Dependency parse results, one per sentence
+     */
     private String analyzeDependency(String text) {
         StringBuilder output = new StringBuilder();
         String[] sentences = text.split("[.!?]+");
@@ -273,9 +390,10 @@ public class Worker extends EC2Node {
                 continue;
 
             try {
-                Tree parse = _parser.parse(sentence);
+                Tree parse = PARSER.parse(sentence);
+                GrammaticalStructure gs = GSF.newGrammaticalStructure(parse);
                 output.append(sentence).append("\n");
-                output.append(parse.dependencies()).append("\n\n");
+                output.append(gs.typedDependencies()).append("\n\n");
                 count++;
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
@@ -284,6 +402,18 @@ public class Worker extends EC2Node {
         return output.toString();
     }
 
+    /**
+     * Uploads analysis results to S3.
+     * 
+     * Results are stored at: s3://{bucket}/results/{taskId}_{type}.txt
+     * If the result exceeds 50KB, it is truncated with a note appended.
+     * 
+     * @param taskId Unique identifier for the task
+     * @param type Analysis type (POS/CONSTITUENCY/DEPENDENCY)
+     * @param url The input URL (for logging purposes, not used in key generation)
+     * @param result The analysis result text
+     * @return The S3 key where the result was uploaded, or an error message if upload fails
+     */
     private String upload_result(String taskId, String type, String url, String result) {
         String outputKey = "results/" + taskId + "_" + type.toLowerCase() + ".txt";
 
@@ -300,16 +430,27 @@ public class Worker extends EC2Node {
                             .build(),
                     RequestBody.fromString(limited));
 
-            System.out.println("[INFO] Uploaded result to: " + outputKey);
+            System.out.println("[INFO][WORKER] Uploaded result to: " + outputKey);
 
         } catch (Exception e) {
-            System.err.println("[ERROR] Error uploading result: " + e.getMessage());
+            System.err.println("[ERROR][WORKER] Error uploading result: " + e.getMessage());
             return "ERROR: " + e.getMessage();
         }
 
         return outputKey;
     }
 
+    /**
+     * Uploads an error message to S3 when task processing fails.
+     * 
+     * Error messages are stored at: s3://{bucket}/errors/{taskId}_{type}_error.txt
+     * 
+     * @param taskId Unique identifier for the task
+     * @param type Analysis type (POS/CONSTITUENCY/DEPENDENCY)
+     * @param url The input URL that caused the error
+     * @param err The error message
+     * @return The S3 key where the error was uploaded
+     */
     private String upload_error(String taskId, String type, String url, String err) {
         String errorKey = "errors/" + taskId + "_" + type.toLowerCase() + "_error.txt";
 
@@ -326,10 +467,10 @@ public class Worker extends EC2Node {
                             .build(),
                     RequestBody.fromString(content));
 
-            System.out.println("[INFO] Uploaded error report to: " + errorKey);
+            System.out.println("[INFO][WORKER] Uploaded error report to: " + errorKey);
 
         } catch (Exception e) {
-            System.err.println("[ERROR] Error uploading error report: " + e.getMessage());
+            System.err.println("[ERROR][WORKER] Error uploading error report: " + e.getMessage());
             return "ERROR: Failed to upload error report";
         }
 
