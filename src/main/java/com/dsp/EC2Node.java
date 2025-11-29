@@ -67,7 +67,7 @@ public abstract class EC2Node {
      * Configuration:
      * - maxNumberOfMessages: 1 (receives at most one message)
      * - waitTimeSeconds: 20 (long polling to reduce API calls)
-     * - visibilityTimeout: 60 (message hidden from other consumers for 60 seconds)
+     * - visibilityTimeout: 120 (message hidden from other consumers for 120 seconds / 2 minutes)
      * 
      * @param queueUrl URL of the SQS queue to poll
      * @return ReceiveMessageResponse (check .messages().isEmpty() to see if a message was received)
@@ -78,7 +78,7 @@ public abstract class EC2Node {
                         .queueUrl(queueUrl)
                         .maxNumberOfMessages(1)
                         .waitTimeSeconds(20)
-                        .visibilityTimeout(60)
+                        .visibilityTimeout(120)
                         .build());
     }
 

@@ -135,9 +135,11 @@ public class Worker extends EC2Node {
                     } catch (Exception e) {
                         System.err.println("[ERROR][WORKER] Error processing message: " + e.getMessage());
                         e.printStackTrace();
+                    } finally {
+                        // Always delete message if we got this far (worker didn't crash)
+                        // If worker crashes before this point, message will reappear after visibility timeout
+                        deleteMessage(tasksQueueUrl, message.receiptHandle());
                     }
-
-                    deleteMessage(tasksQueueUrl, message.receiptHandle());
 
                 } catch (Exception e) {
                     System.err.println("[ERROR][WORKER] Error receiving message: " + e.getMessage());
@@ -217,9 +219,10 @@ public class Worker extends EC2Node {
      * Downloads text content from a given URL.
      * 
      * Uses a 10-second timeout for both connection and reading.
+     * Downloads the entire file content with no size limit.
      * 
      * @param url_string The URL to download text from
-     * @return The text content from the URL
+     * @return The complete text content from the URL
      * @throws Exception if the download fails or times out
      */
     private String download_text(String url_string) throws Exception {
@@ -238,11 +241,6 @@ public class Worker extends EC2Node {
         }
 
         String text = content.toString();
-        if (text.length() > 100000) {
-            text = text.substring(0, 100000);
-            System.out.println("[INFO][WORKER] Text truncated to 100KB");
-        }
-
         System.out.println("[INFO][WORKER] Downloaded " + text.length() + " characters");
         return text;
     }
