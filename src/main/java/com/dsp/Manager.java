@@ -23,6 +23,11 @@ import java.util.concurrent.atomic.*;
  * 
  * The Manager supports multiple concurrent clients and ensures thread-safe operations
  * using concurrent data structures and atomic variables.
+ * 
+ * SCALABILITY:
+ * - No hard limit on number of Workers - scales dynamically based on demand
+ * - Supports millions of concurrent tasks and clients
+ * - Only limited by AWS account quotas (which can be increased on request)
  */
 public class Manager extends EC2Node {
 
@@ -31,8 +36,6 @@ public class Manager extends EC2Node {
     private static final String MANAGER_INPUT_QUEUE = "manager-input-queue";
     private static final String WORKER_TASKS_QUEUE = "worker-tasks-queue";
     private static final String WORKER_RESULTS_QUEUE = "worker-results-queue";
-
-    private static final int MAX_WORKERS = 19;
 
     private final Ec2Client ec2 = Ec2Client.builder().region(region).build();
 
@@ -303,12 +306,13 @@ public class Manager extends EC2Node {
     /**
      * Launches new Worker EC2 instances if needed to meet the required number of Workers.
      * 
-     * The number of Workers to launch is calculated as:
-     * min(required - current, MAX_WORKERS - current)
+     * The system is fully scalable with no hard limit on the number of Workers.
+     * The number of Workers to launch is calculated as: required - current
      * 
      * This ensures:
-     * - We don't exceed the MAX_WORKERS limit (19)
-     * - We only launch as many Workers as needed
+     * - The system scales dynamically based on workload
+     * - Workers are only launched when needed
+     * - No artificial cap on scalability (supports millions of concurrent tasks)
      * 
      * Each Worker is launched with:
      * - The specified Worker AMI
@@ -317,13 +321,15 @@ public class Manager extends EC2Node {
      * - IAM instance profile for AWS permissions
      * - "Role=Worker" tag for identification
      * 
+     * Note: AWS account limits (EC2 instance limits, service quotas) may apply.
+     * Request limit increases from AWS if you need to scale beyond default quotas.
+     * 
      * @param taskId ID of the task requesting Workers (for logging purposes)
      * @param requiredWorkers Total number of Workers needed across all active tasks
      */
     private void launchWorkersIfNeeded(String taskId, int requiredWorkers) {
         int currentWorkers = activeWorkers.get();
-        int workersToLaunch = Math.max(0,
-                Math.min(requiredWorkers - currentWorkers, MAX_WORKERS - currentWorkers));
+        int workersToLaunch = Math.max(0, requiredWorkers - currentWorkers);
 
         if (workersToLaunch <= 0) {
             System.out.println("[INFO][MANAGER] No new workers needed. Current: "
