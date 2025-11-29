@@ -10,6 +10,7 @@ import software.amazon.awssdk.services.sqs.model.*;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Base64;
@@ -270,15 +271,27 @@ public class LocalApplication {
     }
 
     private void download_file(String key, String output_path) {
-        System.out.println("[INFO] Downloading S3 object: " + key + " to " + output_path);
+        Path path = Paths.get(output_path);
 
-        _s3.getObject(
-                GetObjectRequest.builder()
-                        .bucket(_BUCKET_NAME)
-                        .key(key)
-                        .build(),
-                Paths.get(output_path));
+        try {
+            if (Files.deleteIfExists(path)) {
+                System.out.println("[INFO] Old file deleted: " + output_path);
+            }
+        } catch (Exception e) {
+            System.out.println("[WARN] Failed to delete old file: " + e.getMessage());
+        }
 
-        System.out.println("[INFO] Download complete.");
+        try {
+            _s3.getObject(
+                    GetObjectRequest.builder()
+                            .bucket(_BUCKET_NAME)
+                            .key(key)
+                            .build(),
+                    path);
+            System.out.println("[INFO] Download complete: " + output_path);
+        } catch (Exception e) {
+            System.out.println("[ERROR] Download failed: " + e.getMessage());
+        }
     }
+
 }

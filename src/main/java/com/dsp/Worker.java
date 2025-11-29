@@ -5,17 +5,24 @@ import software.amazon.awssdk.services.sqs.model.*;
 import software.amazon.awssdk.core.sync.RequestBody;
 
 import edu.stanford.nlp.parser.lexparser.LexicalizedParser;
+import edu.stanford.nlp.trees.GrammaticalStructure;
+import edu.stanford.nlp.trees.GrammaticalStructureFactory;
+import edu.stanford.nlp.trees.PennTreebankLanguagePack;
 import edu.stanford.nlp.trees.Tree;
+import edu.stanford.nlp.trees.TypedDependency;
 
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Scanner;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Worker extends EC2Node {
 
     private LexicalizedParser _parser;
+    private static GrammaticalStructureFactory GSF;
+
     private final AtomicBoolean _should_stop = new AtomicBoolean(false);
     private long _last_activity_time = System.currentTimeMillis();
     private static final long _IDLE_TIMEOUT = 300000;
@@ -32,7 +39,14 @@ public class Worker extends EC2Node {
     }
 
     private void downloadAndLoadModel() {
-        _parser = LexicalizedParser.loadModel("edu/stanford/nlp/models/lexparser/englishPCFG.ser.gz");
+        if(_parser==null){
+            System.out.println("[INFO] Loading NLP model...");
+            String model = "edu/stanford/nlp/models/lexparser/englishPCFG.ser.gz";
+            _parser = LexicalizedParser.loadModel(model);
+            GSF = (new PennTreebankLanguagePack()).grammaticalStructureFactory();
+            System.out.println("[INFO] NLP model loaded.");
+        }
+        
     }
 
     public void run() {
@@ -155,25 +169,21 @@ public class Worker extends EC2Node {
 
     private String run_analysis(String type, String text) {
         StringBuilder result = new StringBuilder();
-
-        try {
-            switch (type.toUpperCase()) {
-                case "POS":
-                    result.append(analyzePOS(text));
-                    break;
-                case "CONSTITUENCY":
-                    result.append(analyzeConstituency(text));
-                    break;
-                case "DEPENDENCY":
-                    result.append(analyzeDependency(text));
-                    break;
-                default:
-                    result.append("ERROR: Unknown analysis type: ").append(type);
-            }
-        } catch (Exception e) {
-            result.append("ERROR: ").append(e.getMessage());
+        System.out.println("[INFO] Start analysis");
+        switch (type.toUpperCase()) {
+            case "POS":
+                result.append(analyzePOS(text));
+                break;
+            case "CONSTITUENCY":
+                result.append(analyzeConstituency(text));
+                break;
+            case "DEPENDENCY":
+                result.append(analyzeDependency(text));
+                break;
+            default:
+                throw new IllegalArgumentException("Unknown analysis type: " + type);
         }
-
+        System.out.println("[INFO] Analysis complete");
         return result.toString();
     }
 
@@ -233,7 +243,7 @@ public class Worker extends EC2Node {
         int count = 0;
 
         for (String sentence : sentences) {
-            if (count >= 30)
+            if (count >= 20)
                 break;
 
             sentence = sentence.trim();
@@ -242,8 +252,14 @@ public class Worker extends EC2Node {
 
             try {
                 Tree parse = _parser.parse(sentence);
+                GrammaticalStructure gs = GSF.newGrammaticalStructure(parse);
+                List<TypedDependency> tdl = gs.typedDependenciesCCprocessed();
+
                 output.append(sentence).append("\n");
-                output.append(parse.dependencies()).append("\n\n");
+                for (TypedDependency td : tdl) {
+                    output.append(td.toString()).append("\n");
+                }
+                output.append("\n");
                 count++;
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
