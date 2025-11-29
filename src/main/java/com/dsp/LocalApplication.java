@@ -27,9 +27,9 @@ import java.util.UUID;
  * Multiple LocalApplication instances can run concurrently, each with a unique client ID.
  */
 public class LocalApplication {
-    private static final String _BUCKET_NAME = "dsp-task1-text-analyzer-ben-ori";
+    private static final String _BUCKET_NAME = "dddsp-task1-text-analyzer-ben-ori";
     private static final String _MANAGER_QUEUE = "manager-input-queue";
-    private static final String _AMI_ID = "ami-02189d9f69b3a3ca3";
+    private static final String _AMI_ID = "ami-0100b3c2362971e13";
 
     Region region = Region.US_EAST_1;
 

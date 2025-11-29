@@ -28,20 +28,20 @@ public class Manager extends EC2Node {
 
     private static String AMI_ID;
 
-    private static final String MANAGER_INPUT_QUEUE = "manager-input-queue";
-    private static final String WORKER_TASKS_QUEUE = "worker-tasks-queue";
+    private static final String MANAGER_INPUT_QUEUE  = "manager-input-queue";
+    private static final String WORKER_TASKS_QUEUE   = "worker-tasks-queue";
     private static final String WORKER_RESULTS_QUEUE = "worker-results-queue";
 
     private static final int MAX_WORKERS = 19;
 
     private final Ec2Client ec2 = Ec2Client.builder().region(region).build();
 
-    private final Map<String, TaskInfo> activeTasks = new ConcurrentHashMap<>();
+    private final Map<String, TaskInfo> activeTasks       = new ConcurrentHashMap<>();
     private final Map<String, Integer> workerRequirements = new ConcurrentHashMap<>();
-    private final AtomicInteger activeWorkers = new AtomicInteger(0);
-    private final Set<String> launchedWorkers = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger activeWorkers             = new AtomicInteger(0);
+    private final Set<String> launchedWorkers             = ConcurrentHashMap.newKeySet();
 
-    private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final ExecutorService executor           = Executors.newCachedThreadPool();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
     private final Set<String> activeClients = ConcurrentHashMap.newKeySet();

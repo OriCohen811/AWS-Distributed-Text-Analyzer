@@ -3,6 +3,12 @@ package com.dsp;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.sqs.model.*;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.core.ResponseInputStream;
+import java.io.InputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 
 import edu.stanford.nlp.parser.lexparser.LexicalizedParser;
 import edu.stanford.nlp.trees.Tree;
@@ -14,7 +20,8 @@ import edu.stanford.nlp.trees.TreebankLanguagePack;
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
-import java.util.Scanner;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -40,9 +47,9 @@ public class Worker extends EC2Node {
     private static GrammaticalStructureFactory GSF;
 
     private final AtomicBoolean _should_stop = new AtomicBoolean(false);
-    private long _last_activity_time = System.currentTimeMillis();
-    private static final long _IDLE_TIMEOUT = 300000;
-    private static final String MODEL_PATH = "edu/stanford/nlp/models/lexparser/englishPCFG.ser.gz";
+    private long _last_activity_time         = System.currentTimeMillis();
+    private static final long _IDLE_TIMEOUT  = 300000;
+    private static final String MODEL_PATH   = "edu/stanford/nlp/models/lexparser/englishPCFG.ser.gz";
 
     private String tasksQueueUrl;
     private String resultsQueueUrl;
@@ -190,13 +197,37 @@ public class Worker extends EC2Node {
         System.out.println("[INFO][WORKER] Processing task: " + taskId + ", type: " + analysisType + ", url: " + fileUrl);
 
         try {
-            String text = download_text(fileUrl);
-            String result = run_analysis(analysisType, text);
-            String outputKey = upload_result(taskId, analysisType, fileUrl, result);
-
+            StringBuilder result = new StringBuilder();
+            int totalChars = 0;
+            if (fileUrl.startsWith("s3://")) {
+                // S3 streaming bulk process
+                String bucket = fileUrl.split("/", 4)[2];
+                String key = fileUrl.substring(fileUrl.indexOf(bucket) + bucket.length() + 1);
+                GetObjectRequest request = GetObjectRequest.builder()
+                        .bucket(bucket)
+                        .key(key)
+                        .build();
+                try (ResponseInputStream<GetObjectResponse> s3in = s3.getObject(request);
+                     BufferedReader reader = new BufferedReader(new InputStreamReader(s3in, StandardCharsets.UTF_8))) {
+                    char[] buf = new char[1024 * 64]; // 64KB buffer
+                    int n;
+                    while ((n = reader.read(buf)) > 0) {
+                        result.append(buf, 0, n);
+                        totalChars += n;
+                    }
+                }
+                System.out.println("[INFO][WORKER] Downloaded " + totalChars + " characters from S3 (bulk mode)");
+            } else {
+                // HTTP/HTTPS fallback
+                String text = download_text(fileUrl);
+                result.append(text);
+                totalChars = text.length();
+                System.out.println("[INFO][WORKER] Downloaded " + totalChars + " characters (HTTP mode)");
+            }
+            String processed = run_analysis(analysisType, result.toString());
+            String outputKey = upload_result(taskId, analysisType, fileUrl, processed);
             String resultMsg = taskId + "\t" + analysisType + "\t" + fileUrl + "\t" + outputKey;
             sendMessage(results_queue_url, resultMsg);
-
             System.out.println("[INFO][WORKER] Task " + taskId + " completed successfully.");
 
         } catch (Exception e) {
@@ -214,12 +245,13 @@ public class Worker extends EC2Node {
     }
 
     /**
-     * Downloads text content from a given URL.
+     * Downloads text content from a given URL using buffered streaming.
      * 
      * Uses a 10-second timeout for both connection and reading.
+     * Reads the entire content line-by-line with no size limit.
      * 
      * @param url_string The URL to download text from
-     * @return The text content from the URL
+     * @return The complete text content from the URL
      * @throws Exception if the download fails or times out
      */
     private String download_text(String url_string) throws Exception {
@@ -231,18 +263,17 @@ public class Worker extends EC2Node {
         connection.setReadTimeout(10000);
 
         StringBuilder content = new StringBuilder();
-        try (Scanner scanner = new Scanner(connection.getInputStream(), StandardCharsets.UTF_8)) {
-            scanner.useDelimiter("\\A");
-            if (scanner.hasNext())
-                content.append(scanner.next());
+
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+            
+            String line;
+            while ((line = reader.readLine()) != null) {
+                content.append(line).append("\n");
+            }
         }
 
         String text = content.toString();
-        if (text.length() > 100000) {
-            text = text.substring(0, 100000);
-            System.out.println("[INFO][WORKER] Text truncated to 100KB");
-        }
-
         System.out.println("[INFO][WORKER] Downloaded " + text.length() + " characters");
         return text;
     }
