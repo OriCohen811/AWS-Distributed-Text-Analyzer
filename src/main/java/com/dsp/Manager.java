@@ -45,7 +45,6 @@ public class Manager extends EC2Node {
     private final Set<String> launchedWorkers = ConcurrentHashMap.newKeySet();
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
 
     private final Set<String> activeClients = ConcurrentHashMap.newKeySet();
 
@@ -616,8 +615,7 @@ public class Manager extends EC2Node {
      * 1. Waits for all active tasks to complete (up to 5 minutes timeout)
      * 2. Terminates all Worker instances
      * 3. Shuts down the thread pool executor
-     * 4. Shuts down the scheduler
-     * 5. Closes the EC2 client
+     * 4. Closes the AWS clients (S3, SQS, EC2)
      * 
      * If tasks are still active after the timeout, they are abandoned and
      * the shutdown proceeds anyway.
@@ -641,23 +639,16 @@ public class Manager extends EC2Node {
 
         terminateAllWorkers();
 
-        System.out.println("[INFO][MANAGER] Shutting down executor services...");
+        System.out.println("[INFO][MANAGER] Shutting down executor service...");
         executor.shutdown();
-        scheduler.shutdown();
 
         try {
             if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
                 System.out.println("[INFO][MANAGER] Executor did not shut down cleanly. Forcing shutdown...");
                 executor.shutdownNow();
             }
-            if (!scheduler.awaitTermination(30, TimeUnit.SECONDS)) {
-                System.out.println("[INFO][MANAGER] Scheduler did not shut down cleanly. Forcing shutdown...");
-                scheduler.shutdownNow();
-            }
-
         } catch (InterruptedException e) {
             executor.shutdownNow();
-            scheduler.shutdownNow();
         }
 
         System.out.println("[INFO][MANAGER] Closing AWS clients...");
