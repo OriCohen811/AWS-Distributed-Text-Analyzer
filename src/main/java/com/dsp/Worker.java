@@ -25,7 +25,6 @@ import java.util.Scanner;
  * - Performs POS (Part-of-Speech), CONST (Constituency), or DEP (Dependency) parsing
  * - Uploads results to S3
  * - Sends completion messages to the worker-results-queue
- * - Self-terminates after 5 minutes of idleness
  * 
  * Workers are dynamically launched and terminated by the Manager.
  */
@@ -38,8 +37,6 @@ public class Worker extends EC2Node {
     private static LexicalizedParser PARSER;
     private static GrammaticalStructureFactory GSF;
 
-    private long _last_activity_time = System.currentTimeMillis();
-    private static final long _IDLE_TIMEOUT = 300000;
     private static final String MODEL_PATH = "edu/stanford/nlp/models/lexparser/englishPCFG.ser.gz";
 
     private String tasksQueueUrl;
@@ -94,11 +91,8 @@ public class Worker extends EC2Node {
      * Process:
      * 1. Initializes the NLP models from the classpath (packaged in JAR)
      * 2. Gets URLs for worker-tasks-queue and worker-results-queue
-     * 3. Continuously polls for tasks until:
-     *    - A stop signal is received (not currently implemented)
-     *    - Idle timeout is reached (5 minutes without processing a task)
-     * 4. For each received task message, calls process_message()
-     * 5. On shutdown, attempts to self-terminate the EC2 instance
+     * 3. Continuously polls for tasks and processes them
+     * 4. Runs indefinitely until Manager terminates the EC2 instance
      */
     public void run() {
         try {
@@ -111,13 +105,6 @@ public class Worker extends EC2Node {
             System.out.println("[INFO][WORKER] Results queue: " + resultsQueueUrl);
 
             while (true) {
-                long currentTime = System.currentTimeMillis();
-
-                if (currentTime - _last_activity_time > _IDLE_TIMEOUT) {
-                    System.out.println("[INFO][WORKER] Worker idle timeout reached. Shutting down.");
-                    break;
-                }
-
                 try {
                     var response = receiveOne(tasksQueueUrl);
 
@@ -126,7 +113,6 @@ public class Worker extends EC2Node {
                     }
 
                     var message = response.messages().get(0);
-                    _last_activity_time = System.currentTimeMillis();
 
                     try {
                         process_message(message, tasksQueueUrl, resultsQueueUrl);
