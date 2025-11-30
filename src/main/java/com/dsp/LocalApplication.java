@@ -29,7 +29,7 @@ import java.util.UUID;
 public class LocalApplication {
     private static final String _BUCKET_NAME = "dsp-task1-text-analyzer-ben-ori";
     private static final String _MANAGER_QUEUE = "manager-input-queue";
-    private static final String _AMI_ID = "ami-02c73c6a6bd11b3d1";
+    private static final String _AMI_ID = "ami-00c9cc08dc0145663";
 
     Region region = Region.US_EAST_1;
 

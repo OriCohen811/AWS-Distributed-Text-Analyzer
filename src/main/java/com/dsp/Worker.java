@@ -296,11 +296,8 @@ public class Worker extends EC2Node {
     private String analyzePOS(String text) {
         StringBuilder output = new StringBuilder();
         String[] sentences = text.split("[.!?]+");
-        int count = 0;
 
         for (String sentence : sentences) {
-            if (count >= 50)
-                break;
 
             sentence = sentence.trim();
             if (sentence.isEmpty())
@@ -310,7 +307,6 @@ public class Worker extends EC2Node {
                 Tree parse = PARSER.parse(sentence);
                 output.append(sentence).append("\n");
                 output.append(parse.taggedYield()).append("\n\n");
-                count++;
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
             }
@@ -336,11 +332,8 @@ public class Worker extends EC2Node {
     private String analyzeConstituency(String text) {
         StringBuilder output = new StringBuilder();
         String[] sentences = text.split("[.!?]+");
-        int count = 0;
 
         for (String sentence : sentences) {
-            if (count >= 20)
-                break;
 
             sentence = sentence.trim();
             if (sentence.isEmpty())
@@ -350,7 +343,6 @@ public class Worker extends EC2Node {
                 Tree parse = PARSER.parse(sentence);
                 output.append(sentence).append("\n");
                 output.append(parse.toString()).append("\n\n");
-                count++;
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
             }
@@ -377,12 +369,8 @@ public class Worker extends EC2Node {
     private String analyzeDependency(String text) {
         StringBuilder output = new StringBuilder();
         String[] sentences = text.split("[.!?]+");
-        int count = 0;
 
         for (String sentence : sentences) {
-            if (count >= 30)
-                break;
-
             sentence = sentence.trim();
             if (sentence.isEmpty())
                 continue;
@@ -392,7 +380,6 @@ public class Worker extends EC2Node {
                 GrammaticalStructure gs = GSF.newGrammaticalStructure(parse);
                 output.append(sentence).append("\n");
                 output.append(gs.typedDependencies()).append("\n\n");
-                count++;
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
             }
