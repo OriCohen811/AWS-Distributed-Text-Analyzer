@@ -78,7 +78,7 @@ public abstract class EC2Node {
                         .queueUrl(queueUrl)
                         .maxNumberOfMessages(1)
                         .waitTimeSeconds(20)
-                        .visibilityTimeout(600)
+                        .visibilityTimeout(4000) // 4000 seconds = ~66 minutes
                         .build());
     }
 

@@ -245,6 +245,7 @@ public class Worker extends EC2Node {
         StringBuilder result = new StringBuilder();
 
         try {
+            System.out.println("[INFO][WORKER] Starting analysis of type: " + type + "...");
             switch (type.toUpperCase()) {
                 case "POS":
                     result.append(analyzePOS(text));
@@ -258,6 +259,7 @@ public class Worker extends EC2Node {
                 default:
                     result.append("ERROR: Unknown analysis type: ").append(type);
             }
+            System.out.println("[INFO][WORKER] Analysis of type " + type + " completed.");
         } catch (Exception e) {
             result.append("ERROR: ").append(e.getMessage());
         }
@@ -386,6 +388,7 @@ public class Worker extends EC2Node {
         String outputKey = "results/" + taskId + "_" + type.toLowerCase() + ".txt";
 
         try {
+            System.out.println("[INFO][WORKER] Uploading result to: " + outputKey + " ...");
             s3.putObject(
                     PutObjectRequest.builder()
                             .bucket(bucketName)
@@ -422,6 +425,8 @@ public class Worker extends EC2Node {
                     + "Analysis Type: " + type + "\n"
                     + "URL: " + url + "\n"
                     + "Error: " + err;
+
+            System.out.println("[INFO][WORKER] Uploading error report to: " + errorKey + " ...");
 
             s3.putObject(
                     PutObjectRequest.builder()
