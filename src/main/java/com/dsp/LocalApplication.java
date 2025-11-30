@@ -329,7 +329,21 @@ public class LocalApplication {
     private String wait_for_completion(String queue_url) {
         System.out.println("[INFO][LOCAL APP] Waiting for DONE message...");
 
+        int pollCount = 0;
         while (true) {
+            // Every 30 polls (~10 minutes), check if Manager is still running
+            if (pollCount % 30 == 0) {
+                if (!is_manager_running()) {
+                    throw new RuntimeException(
+                            "[ERROR][LOCAL APP] Manager instance has crashed or been terminated!\n" +
+                            "Please manually clean up:\n" +
+                            "  1. Terminate any running Worker instances\n" +
+                            "  2. Delete SQS queues (manager-input-queue, worker-tasks-queue, worker-results-queue)\n" +
+                            "  3. Check S3 bucket for orphaned files");
+                }
+            }
+            pollCount++;
+
             ReceiveMessageResponse req = _sqs.receiveMessage(
                     ReceiveMessageRequest.builder()
                             .queueUrl(queue_url)

@@ -539,12 +539,21 @@ public class Manager extends EC2Node {
 
         for (SubTaskResult result : task.getResults()) {
             String inputUrl = result.inputUrl;
-            String outputUrl = "https://s3.amazonaws.com/" + bucketName + "/" + result.outputKey;
-
+            
             html.append(result.analysisType).append(": ")
-                    .append("<a href=\"").append(inputUrl).append("\">").append(inputUrl).append("</a> ")
-                    .append("<a href=\"").append(outputUrl).append("\">").append(outputUrl).append("</a>")
-                    .append("<br>\n");
+                    .append("<a href=\"").append(inputUrl).append("\">").append(inputUrl).append("</a> ");
+            
+            // Check if this is an error message (starts with "ERROR:")
+            if (result.outputKey.startsWith("ERROR:")) {
+                // Display error message directly (no link)
+                html.append(result.outputKey);
+            } else {
+                // Normal result - create link to S3 file
+                String outputUrl = "https://s3.amazonaws.com/" + bucketName + "/" + result.outputKey;
+                html.append("<a href=\"").append(outputUrl).append("\">").append(outputUrl).append("</a>");
+            }
+            
+            html.append("<br>\n");
         }
 
         html.append("</body></html>");

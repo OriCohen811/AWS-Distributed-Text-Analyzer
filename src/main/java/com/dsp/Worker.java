@@ -190,8 +190,12 @@ public class Worker extends EC2Node {
             e.printStackTrace();
 
             try {
-                String errorKey = upload_error(taskId, analysisType, fileUrl, e.getMessage());
-                String resultMsg = taskId + "\t" + analysisType + "\t" + fileUrl + "\t" + errorKey;
+                // Upload error to S3 for logging/debugging
+                upload_error(taskId, analysisType, fileUrl, e.getMessage());
+                
+                // Send error message directly (not S3 key) for HTML display
+                String errorMsg = "ERROR: " + e.getMessage();
+                String resultMsg = taskId + "\t" + analysisType + "\t" + fileUrl + "\t" + errorMsg;
                 sendMessage(results_queue_url, resultMsg);
             } catch (Exception ex) {
                 System.err.println("[ERROR][WORKER] Failed to send error message: " + ex.getMessage());

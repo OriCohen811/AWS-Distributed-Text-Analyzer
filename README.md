@@ -56,12 +56,13 @@ A distributed system for analyzing text files using Stanford NLP Parser. The sys
 
 #### 3. **Worker** (Processing Nodes)
 - Run on EC2 instances (multiple instances)
+- Each worker runs 3 concurrent threads for parallel processing
 - Poll worker-tasks-queue for work
 - Download text from URLs
 - Perform NLP analysis (POS/CONSTITUENCY/DEPENDENCY)
 - Upload results to S3
 - Send completion messages to Manager
-- Auto-terminate after 5 minutes of idleness
+- Terminated by Manager when no longer needed
 
 #### 4. **EC2Node** (Base Class)
 - Abstract base class for Manager and Worker
@@ -143,6 +144,19 @@ This creates:
 - `target/worker.jar` - Worker with all dependencies
 - `target/local-app.jar` - LocalApplication
 
+### AMI Setup (One-Time Setup)
+
+Before running the application, you need to create an AMI with the JARs:
+
+1. **Launch an EC2 instance** (Amazon Linux 2, t2.micro) with Java 11 installed
+2. **Upload the JARs** (`manager.jar` and `worker.jar`) to `/opt/dsp-app/` on the instance
+3. **Create an AMI** from this instance via EC2 Console
+4. **Update the AMI ID** in `LocalApplication.java`:
+   ```java
+   private static final String AMI_ID = "ami-XXXXXXXXXXXXXXXXX"; // Your AMI ID
+   ```
+5. **Rebuild** the LocalApplication: `mvn clean package`
+
 ### Usage
 
 ```bash
@@ -199,22 +213,6 @@ We use **3 queues** for clear separation of concerns:
 - Easy to debug (each queue has one purpose)
 - Client isolation (separate response queues prevent mixing)
 
-### S3 Structure
-
-```
-bucket-name/
-├── models/
-│   └── englishPCFG.ser.gz      # Stanford NLP model
-├── inputs/
-│   └── {filename}.txt          # Client input files
-├── results/
-│   └── {taskId}_{type}.txt     # Analysis results
-├── errors/
-│   └── {taskId}_{type}_error.txt  # Error reports
-└── summary/
-    └── {taskId}.html           # HTML summaries
-```
-
 ---
 
 ## Scalability Analysis
@@ -223,49 +221,31 @@ bucket-name/
 
 **Answer: YES** (with AWS quota increases)
 
-### Design for Infinite Scalability
+### Design for Scalability
 
-1. **No Hard Limits**
-   - Removed the 19-worker limit
-   - Manager can launch unlimited workers (only limited by AWS account quotas)
-   - Each client gets unique response queue (no bottlenecks)
-
-2. **Horizontal Scaling**
+1. **Horizontal Scaling**
    - More clients → More tasks → More workers launched automatically
    - Workers scale linearly with workload
-   - SQS queues handle millions of messages
+   - Each client gets unique response queue (no bottlenecks)
 
-3. **Concurrent Processing**
-   - Manager uses thread pool (unbounded) to handle client requests in parallel
+2. **Concurrent Processing**
+   - Manager uses thread pool to handle client requests in parallel
    - Multiple workers process tasks simultaneously
-   - No sequential bottlenecks
 
-4. **Stateless Workers**
+3. **Stateless Workers**
    - Workers don't communicate with each other
-   - Can add/remove workers without coordination
-   - Perfect for elastic scaling
+   - Manager adds workers dynamically as needed
+   - Workers self-terminate after 5 minutes idle
 
 ### Scaling Formula
 
 ```
-Required Workers = Total Tasks / n
+Required Workers = ceil(Total Tasks / n)
 ```
 
 Where `n` is the files-per-worker ratio specified by the client.
 
-**Example:**
-- 1 million tasks, n=100 → 10,000 workers
-- System will launch 10,000 workers automatically
-- Only limited by AWS EC2 instance quotas (can be increased)
-
-### Real-World Limits
-
-- **AWS Default Limits**: ~20 EC2 instances per region (can request increase to thousands)
-- **SQS**: 120,000 messages in-flight per queue (can request increase)
-- **S3**: Unlimited storage and requests
-- **Network**: AWS backbone handles massive throughput
-
-**For production:** Request AWS quota increases for EC2 instances and SQS messages.
+**Example:** 1 million tasks, n=100 → 10,000 workers launched automatically
 
 ---
 
@@ -275,13 +255,13 @@ Where `n` is the files-per-worker ratio specified by the client.
 
 #### 1. **Worker Crashes** ✅ HANDLED
 
-**Mechanism:** SQS Visibility Timeout (2 minutes)
+**Mechanism:** SQS Visibility Timeout (66 minutes)
 
 **Flow:**
-1. Worker receives message → message becomes invisible for 2 minutes
+1. Worker receives message → message becomes invisible for 66 minutes
 2. Worker crashes during processing
 3. Worker never deletes message
-4. After 2 minutes, message becomes visible again
+4. After 66 minutes, message becomes visible again
 5. Another worker picks it up and processes it
 
 **Code:**
@@ -298,22 +278,31 @@ try {
 
 ---
 
-#### 2. **Worker Stalls** ✅ HANDLED
+#### 2. **Manager Crash** ⚠️ PARTIALLY HANDLED
 
-**Mechanism:** Idle Timeout (5 minutes)
+**Detection:**
+- LocalApplication periodically checks if Manager EC2 instance is still running (every ~10 minutes)
+- If Manager terminates/crashes, LocalApplication detects it and exits with error message
+- Provides manual cleanup instructions to user
 
-**Flow:**
-1. Worker has no tasks for 5 minutes
-2. Worker self-terminates
-3. Reduces EC2 costs automatically
+**Limitation:**
+- All task state is in-memory (ConcurrentHashMap)
+- If Manager dies, all state is lost
+- Workers continue processing but results are orphaned
+- Requires manual cleanup of resources
 
-**Code:**
-```java
-if (currentTime - _last_activity_time > _IDLE_TIMEOUT) {
-    System.out.println("[INFO][WORKER] Worker idle timeout reached. Shutting down.");
-    break;
-}
+**What LocalApplication does:**
 ```
+[ERROR] Manager instance has crashed or been terminated!
+Please manually clean up:
+  1. Terminate any running Worker instances
+  2. Delete SQS queues
+  3. Check S3 bucket for orphaned files
+```
+
+**Production Solution:**
+- Store task state in DynamoDB for recovery
+- Use multiple Managers with leader election
 
 ---
 
@@ -335,39 +324,13 @@ if (currentTime - _last_activity_time > _IDLE_TIMEOUT) {
 
 ---
 
-#### 4. **Manager Crashes** ❌ NOT HANDLED (Known Limitation)
+#### 4. **Duplicate Processing** ✅ HANDLED
 
-**Problem:**
-- All task state is in-memory (ConcurrentHashMap)
-- If Manager dies, all state is lost
-- Workers continue processing but results are orphaned
-- Clients wait forever (no response)
+**Scenario:** Worker takes > 66 minutes, another worker picks up same task
 
-**Why Not Handled:**
-- Would require external persistence (DynamoDB, Redis)
-- Adds significant complexity
-- Beyond scope of this assignment
+**Mechanism:** Visibility timeout (66 minutes) is sufficient for most tasks
 
-**Production Solution:**
-- Store task state in DynamoDB
-- On Manager restart, read active tasks from DynamoDB
-- Continue processing from where it left off
-- OR: Use multiple Managers with leader election
-
----
-
-#### 5. **Duplicate Processing** ✅ HANDLED
-
-**Scenario:** Worker takes > 2 minutes, another worker picks up same task
-
-**Mechanism:** Visibility timeout is sufficient for most tasks
-
-**Risk:** If NLP analysis takes > 2 minutes, duplicate processing possible
-
-**Mitigation:**
-- 2-minute timeout is generous for typical text files
-- Manager could add deduplication (check if result already exists)
-- For production: Increase visibility timeout or add idempotency keys
+**Risk:** If NLP analysis takes > 66 minutes, duplicate processing possible (unlikely for typical text files)
 
 ---
 
@@ -385,12 +348,12 @@ if (currentTime - _last_activity_time > _IDLE_TIMEOUT) {
 
 | Failure Type | Handled? | Mechanism | Recovery Time |
 |--------------|----------|-----------|---------------|
-| Worker crash | ✅ YES | SQS visibility timeout | 2 minutes |
+| Worker crash | ✅ YES | SQS visibility timeout | 66 minutes |
 | Worker stall | ✅ YES | Idle timeout | 5 minutes |
 | Network failure | ⚠️ PARTIAL | Timeouts | Immediate (fails) |
-| Manager crash | ❌ NO | None | Manual restart required |
+| Manager crash | ⚠️ PARTIAL | LocalApp detection | ~10 minutes (detected) |
 | Message loss | ✅ YES | SQS persistence | Automatic |
-| Duplicate processing | ⚠️ PARTIAL | Visibility timeout | N/A |
+| Duplicate processing | ✅ YES | Visibility timeout | N/A |
 
 ---
 
@@ -582,11 +545,11 @@ int workersToLaunch = Math.max(0, requiredWorkers - currentWorkers);
 ### Handled Failures
 
 #### ✅ Worker Crashes
-**Mechanism:** SQS Visibility Timeout (120 seconds)
+**Mechanism:** SQS Visibility Timeout (4000 seconds)
 
 When a worker crashes:
 1. Message not deleted from queue
-2. After 2 minutes, message reappears
+2. After 66 minutes, message reappears
 3. Another worker processes it
 4. **Result:** Automatic retry, no lost work
 
@@ -632,14 +595,19 @@ try {
 
 ### Known Limitations
 
-#### ❌ Manager Crashes (Single Point of Failure)
+#### ⚠️ Manager Crashes (Single Point of Failure)
+
+**Detection:**
+- LocalApplication checks Manager status every ~10 minutes
+- If crashed, exits with error and cleanup instructions
+- Prevents indefinite waiting
 
 **Problem:**
 - All task state is in-memory
 - Manager crash → all state lost
-- Workers orphaned, clients wait forever
+- Workers orphaned, requires manual cleanup
 
-**Why not handled:**
+**Why recovery not implemented:**
 - Would require DynamoDB for state persistence
 - Adds significant complexity
 - Beyond assignment scope
@@ -754,7 +722,7 @@ void initialize() {
 - More efficient than short polling
 
 **Visibility Timeout:**
-- 120 seconds (2 minutes)
+- 4000 seconds (66 minutes)
 - Prevents duplicate processing
 - Allows automatic retry on crash
 
