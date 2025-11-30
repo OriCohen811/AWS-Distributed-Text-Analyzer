@@ -15,7 +15,6 @@ import java.net.URL;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.Scanner;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Worker is a processing node in the distributed text analysis system.
@@ -39,7 +38,6 @@ public class Worker extends EC2Node {
     private static LexicalizedParser PARSER;
     private static GrammaticalStructureFactory GSF;
 
-    private final AtomicBoolean _should_stop = new AtomicBoolean(false);
     private long _last_activity_time = System.currentTimeMillis();
     private static final long _IDLE_TIMEOUT = 300000;
     private static final String MODEL_PATH = "edu/stanford/nlp/models/lexparser/englishPCFG.ser.gz";
@@ -112,7 +110,7 @@ public class Worker extends EC2Node {
             System.out.println("[INFO][WORKER] Worker started. Tasks queue: " + tasksQueueUrl);
             System.out.println("[INFO][WORKER] Results queue: " + resultsQueueUrl);
 
-            while (!_should_stop.get()) {
+            while (true) {
                 long currentTime = System.currentTimeMillis();
 
                 if (currentTime - _last_activity_time > _IDLE_TIMEOUT) {
