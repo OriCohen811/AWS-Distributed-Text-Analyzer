@@ -404,7 +404,6 @@ public class Worker extends EC2Node {
      * Uploads analysis results to S3.
      * 
      * Results are stored at: s3://{bucket}/results/{taskId}_{type}.txt
-     * If the result exceeds 50KB, it is truncated with a note appended.
      * 
      * @param taskId Unique identifier for the task
      * @param type Analysis type (POS/CONSTITUENCY/DEPENDENCY)
@@ -416,17 +415,12 @@ public class Worker extends EC2Node {
         String outputKey = "results/" + taskId + "_" + type.toLowerCase() + ".txt";
 
         try {
-            String limited = result;
-            if (result.length() > 50000) {
-                limited = result.substring(0, 50000) + "\n[Result truncated to 50KB]";
-            }
-
             s3.putObject(
                     PutObjectRequest.builder()
                             .bucket(bucketName)
                             .key(outputKey)
                             .build(),
-                    RequestBody.fromString(limited));
+                    RequestBody.fromString(result));
 
             System.out.println("[INFO][WORKER] Uploaded result to: " + outputKey);
 
