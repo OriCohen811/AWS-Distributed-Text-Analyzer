@@ -294,14 +294,13 @@ Total Workers to Launch = max(0, Required Workers - Currently Active Workers)
 - No data loss
 
 **2. Manager Crashes:**
-- LocalApp checks Manager status every 10 minutes
+- LocalApp checks Manager status every 2 minutes
 - If crashed, exits with error and cleanup instructions
 - Limitation: In-memory state lost (no DynamoDB)
 
 **3. Worker Stalls:**
 - Message reappears after 66 min
 - Worker self-terminates after 5 min idle
-
 
 ---
 

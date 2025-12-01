@@ -331,8 +331,8 @@ public class LocalApplication {
 
         int pollCount = 0;
         while (true) {
-            // Every 30 polls (~10 minutes), check if Manager is still running
-            if (pollCount % 30 == 0) {
+            // Every 5 polls (~2 minutes), check if Manager is still running
+            if (pollCount % 6 == 0) {
                 if (!is_manager_running()) {
                     throw new RuntimeException(
                             "[ERROR][LOCAL APP] Manager instance has crashed or been terminated!\n" +
