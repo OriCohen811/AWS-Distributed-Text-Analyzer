@@ -3,17 +3,22 @@ package com.dsp;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.sqs.model.*;
 import software.amazon.awssdk.core.sync.RequestBody;
-
+import edu.stanford.nlp.ling.HasWord;
+import edu.stanford.nlp.ling.Sentence;
 import edu.stanford.nlp.parser.lexparser.LexicalizedParser;
+import edu.stanford.nlp.process.DocumentPreprocessor;
 import edu.stanford.nlp.trees.Tree;
 import edu.stanford.nlp.trees.GrammaticalStructure;
 import edu.stanford.nlp.trees.GrammaticalStructureFactory;
 import edu.stanford.nlp.trees.PennTreebankLanguagePack;
 import edu.stanford.nlp.trees.TreebankLanguagePack;
 
+import java.io.Reader;
+import java.io.StringReader;
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Scanner;
 
 /**
@@ -272,30 +277,27 @@ public class Worker extends EC2Node {
     }
 
     /**
-     * Performs Part-of-Speech (POS) tagging on the text.
-     * 
-     * Splits the text into sentences and parses each one to extract POS tags.
-     * Processes up to 50 sentences to avoid excessive processing time.
-     * 
-     * Output format for each sentence:
-     * word1/TAG1 word2/TAG2 word3/TAG3 ...
-     * 
-     * @param text The text to analyze
-     * @return POS-tagged text, one sentence per line
+     * Performs full Part-of-Speech (POS) tagging on the entire text.
+     *
+     * Uses Stanford's DocumentPreprocessor for proper sentence segmentation and
+     * tokenization.
+     * For each sentence, a full parse tree is generated using the global PARSER,
+     * and the tagged yield (word/TAG pairs) is extracted.
+     *
+     * The entire file is processed with no sentence limit.
+     *
+     * @param text The full text to analyze
+     * @return POS-tagged output for all sentences
      */
     private String analyzePOS(String text) {
         StringBuilder output = new StringBuilder();
-        String[] sentences = text.split("[.!?]+");
+        Reader reader = new StringReader(text);
+        DocumentPreprocessor dp = new DocumentPreprocessor(reader);
 
-        for (String sentence : sentences) {
-
-            sentence = sentence.trim();
-            if (sentence.isEmpty())
-                continue;
-
+        for (List<HasWord> sentence : dp) {
             try {
-                Tree parse = PARSER.parse(sentence);
-                output.append(sentence).append("\n");
+                Tree parse = PARSER.apply(sentence);
+                output.append(Sentence.listToString(sentence)).append("\n");
                 output.append(parse.taggedYield()).append("\n\n");
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
@@ -305,33 +307,28 @@ public class Worker extends EC2Node {
     }
 
     /**
-     * Performs Constituency parsing (phrase structure analysis) on the text.
-     * 
-     * Splits the text into sentences and generates a constituency parse tree for each.
-     * Processes up to 20 sentences to avoid excessive processing time.
-     * 
-     * Output format for each sentence:
-     * {sentence}
-     * {tree structure}
-     * 
-     * The tree shows the hierarchical phrase structure (NP, VP, S, etc.)
-     * 
-     * @param text The text to analyze
-     * @return Constituency parse trees, one per sentence
+     * Performs full constituency parsing (phrase-structure parsing) on the entire
+     * text.
+     *
+     * Uses Stanford's DocumentPreprocessor for accurate sentence splitting and
+     * tokenization.
+     * For each sentence, a complete constituency tree is produced using the global
+     * PARSER.
+     *
+     * The entire file is processed with no sentence limit.
+     *
+     * @param text The full text to analyze
+     * @return Constituency parse trees for all sentences
      */
     private String analyzeConstituency(String text) {
         StringBuilder output = new StringBuilder();
-        String[] sentences = text.split("[.!?]+");
+        Reader reader = new StringReader(text);
+        DocumentPreprocessor dp = new DocumentPreprocessor(reader);
 
-        for (String sentence : sentences) {
-
-            sentence = sentence.trim();
-            if (sentence.isEmpty())
-                continue;
-
+        for (List<HasWord> sentence : dp) {
             try {
-                Tree parse = PARSER.parse(sentence);
-                output.append(sentence).append("\n");
+                Tree parse = PARSER.apply(sentence);
+                output.append(Sentence.listToString(sentence)).append("\n");
                 output.append(parse.toString()).append("\n\n");
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
@@ -341,34 +338,29 @@ public class Worker extends EC2Node {
     }
 
     /**
-     * Performs Dependency parsing (grammatical relations analysis) on the text.
-     * 
-     * Splits the text into sentences and generates dependency relations for each.
-     * Processes up to 30 sentences to avoid excessive processing time.
-     * Uses GrammaticalStructureFactory to produce accurate typed dependencies.
-     * 
-     * Output format for each sentence:
-     * {sentence}
-     * {dependency relations}
-     * 
-     * Dependencies show grammatical relationships like subject, object, modifier, etc.
-     * 
-     * @param text The text to analyze
-     * @return Dependency parse results, one per sentence
+     * Performs full dependency parsing (typed dependency extraction) on the entire
+     * text.
+     *
+     * Sentences are obtained and tokenized via Stanford's DocumentPreprocessor.
+     * Each sentence is parsed using the global PARSER, and dependencies are
+     * produced
+     * using the global GrammaticalStructureFactory.
+     *
+     * The entire file is processed with no sentence limit.
+     *
+     * @param text The full text to analyze
+     * @return Dependency relations for all sentences
      */
     private String analyzeDependency(String text) {
         StringBuilder output = new StringBuilder();
-        String[] sentences = text.split("[.!?]+");
+        Reader reader = new StringReader(text);
+        DocumentPreprocessor dp = new DocumentPreprocessor(reader);
 
-        for (String sentence : sentences) {
-            sentence = sentence.trim();
-            if (sentence.isEmpty())
-                continue;
-
+        for (List<HasWord> sentence : dp) {
             try {
-                Tree parse = PARSER.parse(sentence);
+                Tree parse = PARSER.apply(sentence);
                 GrammaticalStructure gs = GSF.newGrammaticalStructure(parse);
-                output.append(sentence).append("\n");
+                output.append(Sentence.listToString(sentence)).append("\n");
                 output.append(gs.typedDependencies()).append("\n\n");
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
