@@ -315,7 +315,7 @@ public class Manager extends EC2Node {
      * 
      * Each Worker is launched with:
      * - The specified Worker AMI
-     * - t2.micro instance type
+     * - t3.micro instance type
      * - User data script to start the Worker application
      * - IAM instance profile for AWS permissions
      * - "Role=Worker" tag for identification
@@ -347,7 +347,7 @@ public class Manager extends EC2Node {
             try {
                 RunInstancesRequest req = RunInstancesRequest.builder()
                         .imageId(AMI_ID)
-                        .instanceType(InstanceType.T2_MICRO)
+                        .instanceType(InstanceType.T3_MICRO)
                         .minCount(1)
                         .maxCount(1)
                         .userData(userData)

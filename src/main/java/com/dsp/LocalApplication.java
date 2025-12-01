@@ -29,7 +29,7 @@ import java.util.UUID;
 public class LocalApplication {
     private static final String _BUCKET_NAME = "dsp-task1-text-analyzer-ben-ori";
     private static final String _MANAGER_QUEUE = "manager-input-queue";
-    private static final String _AMI_ID = "ami-0b9986cbbce9df868";
+    private static final String _AMI_ID = "ami-06739bff763581830";
 
     Region region = Region.US_EAST_1;
 
@@ -212,7 +212,7 @@ public class LocalApplication {
     /**
      * Launches a new Manager EC2 instance.
      * Creates and runs an EC2 instance with:
-     * - t2.micro instance type
+     * - t3.micro instance type
      * - Specified AMI containing the Manager application
      * - IAM instance profile with necessary permissions
      * - User data script to download and run the Manager JAR from S3
@@ -234,7 +234,7 @@ public class LocalApplication {
 
         RunInstancesRequest req = RunInstancesRequest.builder()
                 .imageId(_AMI_ID)
-                .instanceType(InstanceType.T2_MICRO)
+                .instanceType(InstanceType.T3_MICRO)
                 .minCount(1)
                 .maxCount(1)
                 .userData(user_data)

@@ -291,18 +291,33 @@ public class Worker extends EC2Node {
      */
     private String analyzePOS(String text) {
         StringBuilder output = new StringBuilder();
-        Reader reader = new StringReader(text);
-        DocumentPreprocessor dp = new DocumentPreprocessor(reader);
 
-        for (List<HasWord> sentence : dp) {
+        DocumentPreprocessor dp1 = new DocumentPreprocessor(new StringReader(text));
+        int numberOfSentences = 0;
+        for (List<HasWord> ignored : dp1) {
+            numberOfSentences++;
+        }
+        System.out.println("[INFO][WORKER] Total sentences for POS tagging: " + numberOfSentences);
+
+        DocumentPreprocessor dp2 = new DocumentPreprocessor(new StringReader(text));
+        int counter = 0;
+
+        for (List<HasWord> sentence : dp2) {
             try {
+                if (counter % 50 == 0) {
+                    System.out.println("[INFO][WORKER] Sentence: " + counter + " / " + numberOfSentences);
+                }
+                counter++;
+
                 Tree parse = PARSER.apply(sentence);
                 output.append(Sentence.listToString(sentence)).append("\n");
                 output.append(parse.taggedYield()).append("\n\n");
+
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
             }
         }
+
         return output.toString();
     }
 
@@ -322,18 +337,33 @@ public class Worker extends EC2Node {
      */
     private String analyzeConstituency(String text) {
         StringBuilder output = new StringBuilder();
-        Reader reader = new StringReader(text);
-        DocumentPreprocessor dp = new DocumentPreprocessor(reader);
+
+        DocumentPreprocessor dpCount = new DocumentPreprocessor(new StringReader(text));
+        int totalSentences = 0;
+        for (List<HasWord> ignored : dpCount) {
+            totalSentences++;
+        }
+        System.out.println("[INFO][WORKER] Total CONSTITUENCY sentences: " + totalSentences);
+
+        DocumentPreprocessor dp = new DocumentPreprocessor(new StringReader(text));
+        int counter = 0;
 
         for (List<HasWord> sentence : dp) {
             try {
+                if (counter % 50 == 0) {
+                    System.out.println("[INFO][WORKER] CONSTITUENCY Sentence: " + counter + " / " + totalSentences);
+                }
+                counter++;
+
                 Tree parse = PARSER.apply(sentence);
                 output.append(Sentence.listToString(sentence)).append("\n");
                 output.append(parse.toString()).append("\n\n");
+
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
             }
         }
+
         return output.toString();
     }
 
@@ -353,19 +383,35 @@ public class Worker extends EC2Node {
      */
     private String analyzeDependency(String text) {
         StringBuilder output = new StringBuilder();
-        Reader reader = new StringReader(text);
-        DocumentPreprocessor dp = new DocumentPreprocessor(reader);
+
+        DocumentPreprocessor dpCount = new DocumentPreprocessor(new StringReader(text));
+        int totalSentences = 0;
+        for (List<HasWord> ignored : dpCount) {
+            totalSentences++;
+        }
+        System.out.println("[INFO][WORKER] Total DEPENDENCY sentences: " + totalSentences);
+
+        DocumentPreprocessor dp = new DocumentPreprocessor(new StringReader(text));
+        int counter = 0;
 
         for (List<HasWord> sentence : dp) {
             try {
+                if (counter % 50 == 0) {
+                    System.out.println("[INFO][WORKER] DEPENDENCY Sentence: " + counter + " / " + totalSentences);
+                }
+                counter++;
+
                 Tree parse = PARSER.apply(sentence);
                 GrammaticalStructure gs = GSF.newGrammaticalStructure(parse);
+
                 output.append(Sentence.listToString(sentence)).append("\n");
                 output.append(gs.typedDependencies()).append("\n\n");
+
             } catch (Exception e) {
                 output.append("Error: ").append(e.getMessage()).append("\n");
             }
         }
+
         return output.toString();
     }
 
