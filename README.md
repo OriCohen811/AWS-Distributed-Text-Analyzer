@@ -21,7 +21,7 @@
 A distributed system for analyzing text files using Stanford NLP Parser. The system processes URLs containing text files, performs linguistic analysis (POS tagging, constituency parsing, or dependency parsing), and generates an HTML summary with links to results.
 
 ### Key Features
-- **Fully Scalable**: No artificial limits on workers or clients (supports millions)
+- **Fully Scalable**: No artificial limits on workers or clients
 - **Fault Tolerant**: Handles worker crashes, network failures, and message loss
 - **Multi-Client**: Processes multiple concurrent client requests simultaneously
 - **Efficient**: Dynamic worker scaling based on workload
@@ -57,7 +57,6 @@ A distributed system for analyzing text files using Stanford NLP Parser. The sys
 - Perform NLP analysis (POS/CONSTITUENCY/DEPENDENCY)
 - Upload results to S3
 - Send completion messages to Manager
-- Self-terminate after 5 minutes idle
 
 #### 4. **EC2Node** (Base Class)
 - Abstract base class for Manager and Worker
@@ -143,12 +142,12 @@ This creates:
 
 Before running the application, you need to create an AMI with the JARs:
 
-1. **Launch an EC2 instance** (Amazon Linux 2, t2.micro) with Java 11 installed
+1. **Launch an EC2 instance** (Amazon Linux 2, t3.micro) with Java 17 installed
 2. **Upload the JARs** (`manager.jar` and `worker.jar`) to `/opt/dsp-app/` on the instance
 3. **Create an AMI** from this instance via EC2 Console
 4. **Update the AMI ID** in `LocalApplication.java`:
    ```java
-   private static final String AMI_ID = "ami-XXXXXXXXXXXXXXXXX"; // Your AMI ID
+   private static final String AMI_ID = "ami-0dedd979fbd966072";
    ```
 5. **Rebuild** the LocalApplication: `mvn clean package`
 
@@ -216,8 +215,8 @@ We use **4 queues** for clear separation of concerns:
 ### AWS Resources
 
 **EC2 Instances:**
-- **Manager:** t2.micro
-- **Workers:** t2.micro
+- **Manager:** t3.micro
+- **Workers:** t3.micro
 
 **SQS Configuration:**
 - Long polling: 20 seconds (reduces API calls)
@@ -228,8 +227,8 @@ We use **4 queues** for clear separation of concerns:
 ## Mandatory Requirements Checklist
 
 ###  Project Configuration
-- **Instance Type:** t2.micro (both Manager and Workers)
-- **AMI:** ami-XXXXXXXXXX (Amazon Linux 2 + Java 11) - **UPDATE WITH YOUR AMI ID**
+- **Instance Type:** t3.micro (both Manager and Workers)
+- **AMI:** ami-0dedd979fbd966072 (Amazon Linux 2 + Java 17)
 - **Region:** us-east-1
 - **n Value Used:** 1 (1 file per worker)
 
@@ -300,7 +299,6 @@ Total Workers to Launch = max(0, Required Workers - Currently Active Workers)
 
 **3. Worker Stalls:**
 - Message reappears after 66 min
-- Worker self-terminates after 5 min idle
 
 ---
 
@@ -321,17 +319,20 @@ Total Workers to Launch = max(0, Required Workers - Currently Active Workers)
 **Decision:** Single-threaded workers that scale horizontally
 
 **Reasoning:**
-1. **CPU-Bound Workload**: NLP parsing is 99% of time (CPU-intensive). No need for multiple threads since I/O operations are fast compared to the actual analysis.
+1. **CPU-Bound Workload**: Workers are CPU-bound because Stanford NLP parsing dominates runtime.
+I/O represents a small fraction of the total processing time.
 2. **True Distributed**: Horizontal scaling (industry standard) - launch more workers instead of more threads
 3. **Fair Distribution**: SQS distributes work fairly, no worker starvation
 
 
 **Question: Are all your workers working hard? Or some are slacking?**
 
-**Answer: All workers at ~99% CPU utilization**
-- 99% of time spent on CPU-bound NLP parsing
-- Only 1% on I/O (download/upload) - unavoidable
-- SQS distributes work fairly → no starvation, no slacking
+Answer: Yes. Workers are always busy as long as tasks exist.
+
+- Each worker parses tasks continuously and immediately requests the next one
+- NLP parsing is CPU-heavy, so workers spend almost all their time processing
+- SQS supplies tasks to any worker that becomes free
+- A worker is slacking only in one case: it finished its task and the task queue is empty
 
 ---
 
@@ -339,7 +340,7 @@ Total Workers to Launch = max(0, Required Workers - Currently Active Workers)
 
 **Question: Did you run more than one client at the same time?**
 
-**Answer: YES - tested with 3 concurrent clients**
+Answer: YES - tested with 3 concurrent clients
 
 ---
 
@@ -347,7 +348,7 @@ Total Workers to Launch = max(0, Required Workers - Currently Active Workers)
 
 **Question: Do you understand how the system works?**
 
-**Answer: YES - complete flow documented**
+Answer: YES - complete flow documented
 
 See [Communication Flow diagram](#communication-flow) above.
 
@@ -357,7 +358,7 @@ See [Communication Flow diagram](#communication-flow) above.
 
 **Question: Did you manage the termination process?**
 
-**Answer: YES - complete cleanup in 7 steps**
+Answer: YES - complete cleanup in 7 steps
 
 **When client sends "terminate" flag:**
 1. Manager stops accepting new tasks (`acceptingNewTasks.set(false)`)
@@ -378,7 +379,7 @@ See [Communication Flow diagram](#communication-flow) above.
 
 **Question: Is your manager doing more work than he's supposed to? Did you mix their tasks?**
 
-**Answer: NO - clear role boundaries**
+Answer: NO - clear role boundaries
 
 | Component | Responsibilities |
 |-----------|-----------------|
@@ -394,7 +395,7 @@ See [Communication Flow diagram](#communication-flow) above.
 
 **Question: Are you sure you understand what distributed means? Is there anything awaiting another?**
 
-**Answer: YES - true distributed system with no unnecessary waiting**
+Answer: YES - true distributed system with no unnecessary waiting
 
 **Distributed Properties:**
 -  **Asynchronous Communication**: All communication via message queues, no direct blocking calls between components
