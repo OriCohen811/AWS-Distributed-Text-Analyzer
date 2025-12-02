@@ -101,9 +101,10 @@ public class Manager extends EC2Node {
         this.workerResultListener = new Thread(() -> listenForWorkerResults(), "WorkerResultListener");
         workerResultListener.start();
 
+        int counter = 0;
         while (!shouldTerminate()) {
             try {
-                Thread.sleep(3000);
+                Thread.sleep(10000); 
 
                 if (!acceptingNewTasks.get() && activeTasks.isEmpty() && activeClients.isEmpty()) {
                     System.out.println("[INFO][MANAGER] All tasks completed and no clients waiting. Initiating shutdown.");
@@ -111,12 +112,14 @@ public class Manager extends EC2Node {
                 }
 
                 if (!acceptingNewTasks.get()) {
-                    System.out.println("[INFO][MANAGER] Shutdown in progress - Active tasks: "
-                            + activeTasks.size() + ", Active clients: " + activeClients.size());
+                    if(counter % 6 == 0) 
+                        System.out.println("[INFO][MANAGER] Shutdown in progress - Active tasks: "
+                                + activeTasks.size() + ", Active clients: " + activeClients.size());
                 }
 
             } catch (InterruptedException ignored) {
             }
+            counter++;
         }
 
         if (workerResultListener != null)
