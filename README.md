@@ -227,10 +227,11 @@ We use **4 queues** for clear separation of concerns:
 ## Mandatory Requirements Checklist
 
 ###  Project Configuration
+- **AMI:** ami-0dedd979fbd966072 
 - **Instance Type:** t3.micro (both Manager and Workers)
-- **AMI:** ami-0dedd979fbd966072 (Amazon Linux 2 + Java 17)
 - **Region:** us-east-1
-- **n Value Used:** 1 (1 file per worker)
+- **n Value Used:** 3 (3 file per worker)
+- **Runtime on sample input**: 75 minutes
 
 ---
 
@@ -329,10 +330,9 @@ I/O represents a small fraction of the total processing time.
 
 Answer: Yes. Workers are always busy as long as tasks exist.
 
-- Each worker parses tasks continuously and immediately requests the next one
-- NLP parsing is CPU-heavy, so workers spend almost all their time processing
-- SQS supplies tasks to any worker that becomes free
-- A worker is slacking only in one case: it finished its task and the task queue is empty
+- NLP parsing is CPU-bound, so workers stay busy almost all the time  
+- SQS feeds tasks to any available worker  
+- A worker is “slacking” only when it finished its task and the queue is empty  
 
 ---
 
