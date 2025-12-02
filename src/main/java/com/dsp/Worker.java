@@ -305,7 +305,7 @@ public class Worker extends EC2Node {
         for (List<HasWord> sentence : dp2) {
             try {
                 if (counter % 50 == 0) {
-                    System.out.println("[INFO][WORKER] Sentence: " + counter + " / " + numberOfSentences);
+                    System.out.println("[INFO][WORKER] POS Sentence: " + counter + " / " + numberOfSentences);
                 }
                 counter++;
 

@@ -395,18 +395,32 @@ public class LocalApplication {
     /**
      * Downloads a file from S3 to the local file system.
      * 
-     * @param key S3 key (object name) of the file to download
+     * If the file already exists locally, it will be overwritten.
+     * 
+     * @param key         S3 key (object name) of the file to download
      * @param output_path Local file system path where the file should be saved
      */
     private void download_file(String key, String output_path) {
         System.out.println("[INFO][LOCAL APP] Downloading S3 object: " + key + " to " + output_path);
+
+        Path out = Paths.get(output_path);
+
+        try {
+            if (java.nio.file.Files.exists(out)) {
+                System.out.println("[INFO][LOCAL APP] Output file already exists. Deleting old file...");
+                java.nio.file.Files.delete(out);
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("[ERROR][LOCAL APP] Failed to delete existing output file: " + e.getMessage(),
+                    e);
+        }
 
         _s3.getObject(
                 GetObjectRequest.builder()
                         .bucket(_BUCKET_NAME)
                         .key(key)
                         .build(),
-                Paths.get(output_path));
+                out);
 
         System.out.println("[INFO][LOCAL APP] Download complete.");
     }
