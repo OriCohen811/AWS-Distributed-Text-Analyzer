@@ -16,15 +16,8 @@ import java.util.Base64;
 import java.util.UUID;
 
 /**
- * LocalApplication is the client-side component of the distributed text analysis system.
- * It orchestrates the workflow by:
- * - Checking if a Manager instance is running, starting one if needed
- * - Uploading input files to S3
- * - Sending task requests to the Manager via SQS
- * - Waiting for task completion
- * - Downloading and saving the final HTML summary
- * 
- * Multiple LocalApplication instances can run concurrently, each with a unique client ID.
+ * Initializes AWS service clients (S3, SQS, EC2) for the US-EAST-1 region.
+ * Generates a unique client ID used to create a dedicated response queue.
  */
 public class LocalApplication {
     private static final String _BUCKET_NAME = "dsp-task1-text-analyzer-ben-ori";
@@ -53,13 +46,13 @@ public class LocalApplication {
     }
 
     /**
-     * Main entry point for the LocalApplication.
-     * 
-     * @param args Command line arguments:
-     *             args[0] - input file path (containing URLs and analysis types)
-     *             args[1] - output file path (where to save the HTML summary)
-     *             args[2] - n: number of files per worker
-     *             args[3] - (optional) "terminate" flag to shut down Manager after completion
+     * Entry point for the local application.
+     *
+     * Expected arguments:
+     * args[0] – path to input file
+     * args[1] – path to output HTML file
+     * args[2] – max URLs per worker (n)
+     * args[3] – optional "terminate" flag
      */
     public static void main(String[] args) {
         if (args.length < 3) {
@@ -73,23 +66,22 @@ public class LocalApplication {
     }
 
     /**
-     * Executes the main workflow of the LocalApplication.
-     * This method orchestrates the entire process:
-     * 1. Creates S3 bucket if it doesn't exist
-     * 2. Uploads NLP model to S3
-     * 3. Checks if Manager is running, starts it if not
-     * 4. Uploads input file to S3
-     * 5. Creates a unique response queue for this client
-     * 6. Sends task message to Manager
-     * 7. Waits for completion message
-     * 8. Downloads result summary
-     * 9. Optionally sends terminate signal to Manager
-     * 10. Cleans up resources (deletes response queue, closes AWS clients)
+     * Orchestrates the complete workflow:
+     * 1. Ensures the S3 bucket exists
+     * 2. Ensures the Manager EC2 instance is running (starts it if needed)
+     * 3. Uploads the input file to S3
+     * 4. Creates a dedicated SQS response queue for this client
+     * 5. Sends a "new task" message to the Manager
+     * 6. Waits for a DONE message using long polling
+     * 7. Downloads the final HTML summary to the local machine
+     * 8. Optionally sends a termination request to the Manager
+     * 9. Cleans up the response queue and closes AWS clients
      * 
-     * @param input_file Path to the input file containing URLs and analysis types
+     * @param input_file  Path to the input file containing URLs and analysis types
      * @param output_file Path where the HTML summary will be saved
-     * @param n Number of files a single worker should process
-     * @param terminate If true, sends a terminate signal to Manager after completion
+     * @param n           Number of files a single worker should process
+     * @param terminate   If true, sends a terminate signal to Manager after
+     *                    completion
      */
     public void run(String input_file, String output_file, int n, boolean terminate) {
         String response_queue_url = null;
@@ -174,9 +166,10 @@ public class LocalApplication {
     }
 
     /**
-     * Checks if the S3 bucket exists, and creates it if it doesn't.
-     * Uses headBucket API call to check existence. If NoSuchBucketException
-     * is thrown, creates the bucket.
+     * Checks whether the target S3 bucket exists.
+     * If it does not exist, creates it.
+     *
+     * Uses headBucket() to verify existence.
      */
     private void create_bucket_if_not_exists() {
         try {
@@ -211,19 +204,17 @@ public class LocalApplication {
 
     /**
      * Launches a new Manager EC2 instance.
-     * Creates and runs an EC2 instance with:
-     * - t3.micro instance type
-     * - Specified AMI containing the Manager application
-     * - IAM instance profile with necessary permissions
-     * - User data script to download and run the Manager JAR from S3
-     * - "Role=Manager" tag for identification
-     * 
-     * The user data script:
-     * 1. Updates the system
-     * 2. Installs Java 21
-     * 3. Downloads the Manager JAR from S3
-     * 4. Runs the Manager application
-     * 
+     *
+     * Properties:
+     * - Uses the pre-built AMI containing:
+     *  Java 17 , manager.jar, worker.jar
+     * - Tags the instance with Role=Manager
+     * - User-data simply runs the Manager process:
+     * java -cp manager.jar com.dsp.Manager
+     *
+     * The AMI already contains all required software,
+     * so no installation occurs in user-data.
+     *
      * @throws Ec2Exception if the instance launch fails
      */
     private void start_manager() {
@@ -257,11 +248,11 @@ public class LocalApplication {
     }
 
     /**
-     * Uploads a file from the local file system to S3.
-     * The file is stored with its original name as the key.
-     * 
-     * @param path Local file system path to the file to upload
-     * @return The S3 key where the file was stored
+     * Uploads a local file to the S3 bucket.
+     * The object key is the file's base name.
+     *
+     * @param path local filesystem path
+     * @return S3 object key under which the file was stored
      */
     private String upload_file(String path) {
         Path filePath = Paths.get(path);
@@ -282,11 +273,11 @@ public class LocalApplication {
     }
 
     /**
-     * Creates an SQS queue with the specified name.
-     * If the queue already exists, returns the URL of the existing queue.
-     * 
-     * @param name Name of the queue to create
-     * @return URL of the created (or existing) queue
+     * Creates an SQS queue with the given name.
+     * If the queue already exists, AWS returns its URL.
+     *
+     * @param name queue name
+     * @return queue URL
      */
     private String create_queue(String name) {
         System.out.println("[INFO][LOCAL APP] Creating SQS queue: " + name);
@@ -300,9 +291,9 @@ public class LocalApplication {
 
     /**
      * Sends a message to the specified SQS queue.
-     * 
-     * @param queue_url URL of the target SQS queue
-     * @param msg Message content to send
+     *
+     * @param queue_url URL of the queue
+     * @param msg       message body
      */
     private void send_message(String queue_url, String msg) {
         System.out.println("[INFO][LOCAL APP] Sending message to queue: " + queue_url);
@@ -320,7 +311,7 @@ public class LocalApplication {
      * Polls the response queue until a DONE message is received from the Manager.
      * Uses long polling (20 seconds) to reduce API calls and improve efficiency.
      * 
-     * Expected message format: "DONE\t{s3_summary_key}"
+     * Expected message format: "DONE\t<s3_summary_key>"
      * 
      * @param queue_url URL of the response queue to poll
      * @return The S3 key where the result summary file is stored
@@ -393,7 +384,7 @@ public class LocalApplication {
     }
 
     /**
-     * Downloads a file from S3 to the local file system.
+     * Downloads an object from S3 to the local filesystem.
      * 
      * If the file already exists locally, it will be overwritten.
      * 
