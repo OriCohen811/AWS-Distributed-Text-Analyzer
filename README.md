@@ -1,7 +1,6 @@
 # Distributed Text Analysis System
 
-**Authors:** Ben Kapon and Ori Cohen  
-**IDs:** 206001547 and 314804741  
+**Authors:** Ben Kapon and Ori Cohen 
 **Course:** Distributed Systems Programming  
 **Assignment:** 1 - Text Analysis in the Cloud
 
