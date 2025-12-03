@@ -146,7 +146,7 @@ Before running the application, you need to create an AMI with the JARs:
 3. **Create an AMI** from this instance via EC2 Console
 4. **Update the AMI ID** in `LocalApplication.java`:
    ```java
-   private static final String AMI_ID = "ami-0dedd979fbd966072";
+   private static final String AMI_ID = "ami-XXXXXXXXXXX";
    ```
 5. **Rebuild** the LocalApplication: `mvn clean package`
 
