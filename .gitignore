@@ -1,7 +1,33 @@
-/input*
-/output*
+# ignore input/output assignments
+/input1*
+/inputC*
+/inputD*
+/inputP*
 /Assignment*
 /commands.txt
+/Ori_Ben_*
 
+results/
 
+# build directories
 target/
+.mvn/
+
+# IDE
+.vscode/
+.idea/
+*.iml
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Java temp / logs
+*.log
+*.tmp
+
+# security keys
+*.pem
+*.key
+*.credentials

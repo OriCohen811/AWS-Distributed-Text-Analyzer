@@ -1,214 +1,416 @@
 # Distributed Text Analysis System
 
+**Authors:** Ben Kapon and Ori Cohen  
+**IDs:** 206001547 and 314804741  
+**Course:** Distributed Systems Programming  
+**Assignment:** 1 - Text Analysis in the Cloud
+
+---
+
+## Table of Contents
+1. [Overview](#overview)
+2. [System Architecture](#system-architecture)
+3. [Running the Application](#running-the-application)
+4. [Implementation Details](#implementation-details)
+5. [Mandatory Requirements](#mandatory-requirements-checklist)
+
+---
+
 ## Overview
-This project implements a highly scalable, fault-tolerant distributed text analysis system using AWS services (EC2, S3, SQS) and Stanford NLP Parser. The system is designed to handle multiple concurrent clients, recover from failures, and scale dynamically based on workload.
 
-## Architecture Components
-- **LocalApplication**: Client application that manages workflow and communicates with Manager
-- **Manager**: Central coordinator that manages workers and distributes tasks (extends AWSComponent)
-- **Worker**: Processing nodes that perform text analysis (extends AWSComponent)
-- **AWSComponent**: Abstract base class providing common AWS functionality
+A distributed system for analyzing text files using Stanford NLP Parser. The system processes URLs containing text files, performs linguistic analysis (POS tagging, constituency parsing, or dependency parsing), and generates an HTML summary with links to results.
 
-## Key Features Addressing Mandatory Requirements
+### Key Features
+- **Fully Scalable**: No artificial limits on workers or clients
+- **Fault Tolerant**: Handles worker crashes, network failures, and message loss
+- **Multi-Client**: Processes multiple concurrent client requests simultaneously
+- **Efficient**: Dynamic worker scaling based on workload
 
-### 1. Scalability
-- **Multiple Clients**: Each LocalApplication gets a unique response queue to handle concurrent requests
-- **Dynamic Worker Scaling**: Manager automatically scales workers based on queue depth and active tasks
-- **Thread-Safe Operations**: Uses ConcurrentHashMap, AtomicBoolean, and synchronized collections
-- **Abstract Base Class**: AWSComponent provides reusable functionality for better code organization
+---
 
-### 2. Persistence & Fault Tolerance
-- **Error Recovery**: Workers retry failed downloads with exponential backoff
-- **Message Persistence**: SQS provides message durability with 14-day retention
-- **Graceful Degradation**: System continues operating even if some workers fail
-- **Error Reporting**: Failed tasks generate error files uploaded to S3
-- **Timeout Handling**: Workers auto-terminate after idle periods to prevent resource waste
+## System Architecture
 
-### 3. Security
-- **IAM Roles**: EC2 instances use IAM roles instead of embedded credentials
-- **No Hardcoded Secrets**: All AWS access through IAM instance profiles
-- **Resource Isolation**: Each task gets unique identifiers and separate S3 paths
+### Components
 
-### 4. Performance & Efficiency
-- **Concurrent Processing**: Manager uses thread pools for message processing
-- **Resource Limits**: Text size and processing limits prevent memory exhaustion
-- **Queue Optimization**: Long polling reduces API calls and improves responsiveness
-- **Automatic Cleanup**: Temporary files and idle resources are cleaned up
+#### 1. **LocalApplication** (Client)
+- Runs on user's local machine
+- Uploads input file to S3
+- Starts Manager if not running
+- Creates unique response queue per client
+- Waits for completion and downloads results
+- Optionally sends terminate signal
 
-## Setup Instructions
+#### 2. **Manager** (Coordinator)
+- Runs on EC2 instance (single instance)
+- Receives tasks from multiple clients simultaneously
+- Downloads input files from S3
+- Creates subtasks for each URL+analysis pair
+- Launches workers dynamically based on workload
+- Collects results and generates HTML summaries
+- Manages worker lifecycle (launch and terminate)
 
-### Prerequisites
-1. AWS Account with appropriate permissions
-2. Java 11 or higher
-3. Maven 3.6+
-4. AWS CLI configured
+#### 3. **Worker** (Processing Nodes)
+- Run on EC2 instances (multiple instances)
+- **Single-threaded** - processes one task at a time
+- Poll worker-tasks-queue for work
+- Download text from URLs
+- Perform NLP analysis (POS/CONSTITUENCY/DEPENDENCY)
+- Upload results to S3
+- Send completion messages to Manager
 
-### AWS Setup
-1. Create IAM role `EC2-S3-SQS-Role` with policies:
-   - AmazonS3FullAccess
-   - AmazonSQSFullAccess
-   - AmazonEC2FullAccess
+#### 4. **EC2Node** (Base Class)
+- Abstract base class for Manager and Worker
+- Provides common AWS functionality (S3, SQS clients)
+- Implements shared queue operations
 
-2. Create AMI with Java 11 and AWS CLI installed
+### Communication Flow
 
-3. Update AMI_ID in Manager.java and LocalApplication.java
-
-### Build Process
-```bash
-# Compile the project
-mvn clean compile
-
-# Package with dependencies
-mvn package
-
-# This creates:
-# - target/manager.jar (Manager with all dependencies)
-# - target/worker.jar (Worker with all dependencies)
+```
+┌─────────────────┐
+│ LocalApp Client │
+└────────┬────────┘
+         │ (1) Upload input file to S3
+         │ (2) Send "new task" message
+         ▼
+┌─────────────────────────────────────┐
+│         manager-input-queue         │
+└────────┬────────────────────────────┘
+         │ (3) Manager polls
+         ▼
+┌─────────────────────────────────────┐
+│            MANAGER                  │
+│  - Downloads input from S3          │
+│  - Creates subtasks                 │
+│  - Launches workers                 │
+└────────┬────────────────────────────┘
+         │ (4) Enqueue subtasks
+         ▼
+┌─────────────────────────────────────┐
+│        worker-tasks-queue           │
+└────────┬────────────────────────────┘
+         │ (5) Workers poll
+         ▼
+┌─────────────────────────────────────┐
+│         WORKERS (multiple)          │
+│  - Download text from URL           │
+│  - Perform NLP analysis             │
+│  - Upload result to S3              │
+└────────┬────────────────────────────┘
+         │ (6) Send completion message
+         ▼
+┌─────────────────────────────────────┐
+│       worker-results-queue          │
+└────────┬────────────────────────────┘
+         │ (7) Manager polls
+         ▼
+┌─────────────────────────────────────┐
+│            MANAGER                  │
+│  - Collects all results             │
+│  - Generates HTML summary           │
+│  - Uploads to S3                    │
+└────────┬────────────────────────────┘
+         │ (8) Send "DONE" message
+         ▼
+┌─────────────────────────────────────┐
+│      response-{clientId}-queue      │
+└────────┬────────────────────────────┘
+         │ (9) Client polls
+         ▼
+┌─────────────────┐
+│ LocalApp Client │
+│ - Downloads HTML│
+│ - Saves locally │
+└─────────────────┘
 ```
 
-### Deployment
+---
+
+## Running the Application
+
+### Build
+
 ```bash
-# Upload JARs to S3 (replace with your bucket)
-aws s3 cp target/manager.jar s3://dsp-text-analysis-bucket/
-aws s3 cp target/worker.jar s3://dsp-text-analysis-bucket/
+mvn clean package
 ```
 
-## Usage
+This creates:
+- `target/manager.jar` - Manager with all dependencies
+- `target/worker.jar` - Worker with all dependencies
+- `target/local-application.jar` - LocalApplication
 
-### Command Line
+### AMI Setup (One-Time Setup)
+
+Before running the application, you need to create an AMI with the JARs:
+
+1. **Launch an EC2 instance** (Amazon Linux 2, t3.micro) with Java 17 installed
+2. **Upload the JARs** (`manager.jar` and `worker.jar`) to `/opt/dsp-app/` on the instance
+3. **Create an AMI** from this instance via EC2 Console
+4. **Update the AMI ID** in `LocalApplication.java`:
+   ```java
+   private static final String AMI_ID = "ami-0dedd979fbd966072";
+   ```
+5. **Rebuild** the LocalApplication: `mvn clean package`
+
+### Usage
+
 ```bash
-java -cp target/classes com.dsp.LocalApplication inputFileName outputFileName n [terminate]
+java -jar local-application.jar inputFile.txt outputFile.html n [terminate]
 ```
 
-### Parameters
-- `inputFileName`: Path to input file with analysis tasks
-- `outputFileName`: Path where HTML summary will be saved
-- `n`: Files per worker ratio (used for scaling decisions)
-- `terminate`: Optional flag to terminate manager after completion
+**Parameters:**
+- `inputFile.txt`: Input file with URLs and analysis types
+- `outputFile.html`: Output HTML summary file
+- `n`: Files per worker ratio (e.g., 10 means 1 worker per 10 files)
+- `terminate`: (Optional) Terminate manager after completion
 
 ### Input File Format
-Each line contains: `ANALYSIS_TYPE<TAB>URL`
+
+Each line: `ANALYSIS_TYPE<TAB>URL`
+
 ```
 POS	https://www.gutenberg.org/files/1659/1659-0.txt
-CONSTITUENCY	https://www.gutenberg.org/files/1659/1659-0.txt
-DEPENDENCY	https://www.gutenberg.org/files/1659/1659-0.txt
+CONSTITUENCY	https://example.com/text2.txt
+DEPENDENCY	https://example.com/text3.txt
 ```
 
-## System Workflow
+### Output File Format
 
-1. **LocalApplication** uploads input file to S3
-2. **LocalApplication** checks if Manager is running, starts if needed
-3. **LocalApplication** creates unique response queue and sends task to Manager
-4. **Manager** downloads input file and creates work messages
-5. **Manager** scales workers based on workload
-6. **Workers** process analysis tasks and upload results to S3
-7. **Manager** collects results and generates HTML summary
-8. **Manager** notifies LocalApplication via response queue
-9. **LocalApplication** downloads and saves final output
+HTML file with links to results:
 
-## Monitoring & Debugging
+```html
+POS: <a href="input_url">input_url</a> <a href="s3_result_url">s3_result_url</a><br>
+CONSTITUENCY: <a href="input_url">input_url</a> <a href="s3_result_url">s3_result_url</a><br>
+```
 
-### Logs
-- Manager logs active tasks and worker counts every 5 seconds
-- Workers log processing status for each task
-- All components log errors with detailed messages
+For errors:
+```html
+POS: <a href="input_url">input_url</a> ERROR: Connection timeout<br>
+```
+
+---
+
+## Implementation Details
+
+### SQS Queues
+
+We use **4 queues** for clear separation of concerns:
+
+1. **manager-input-queue**: LocalApp → Manager
+   - Message format: `new task\t{s3_key}\t{n}\t{response_queue_name}`
+   - Also receives: `terminate` message
+
+2. **worker-tasks-queue**: Manager → Workers
+   - Message format: `{taskId}\t{analysisType}\t{fileUrl}`
+   - Shared by all workers (SQS handles distribution)
+
+3. **worker-results-queue**: Workers → Manager
+   - Message format: `{taskId}\t{analysisType}\t{inputUrl}\t{outputKey}`
+   - Workers send completion messages here (success or error)
+
+4. **response-{clientId}-queue**: Manager → LocalApp (unique per client)
+   - Message format: `DONE\t{summary_s3_key}`
+   - Deleted after client receives response
+
 
 ### AWS Resources
-- **S3 Bucket**: `dsp-text-analysis-bucket`
-  - `input/`: Input files
-  - `output/`: Analysis results
-  - `error/`: Error reports
-  - `summary/`: HTML summaries
-- **SQS Queues**: 
-  - `manager-queue`: Tasks from clients to manager
-  - `worker-queue`: Work distribution to workers
-  - `response-{clientId}`: Client-specific response queues
 
-### Scaling Behavior
-- Workers scale up when queue depth > 10 messages
-- Maximum 19 worker instances (AWS free tier limit)
-- Workers auto-terminate after 5 minutes of inactivity
-- Manager processes up to 10 messages concurrently
+**EC2 Instances:**
+- **Manager:** t3.micro
+- **Workers:** t3.micro
 
-## Error Handling
+**SQS Configuration:**
+- Long polling: 20 seconds (reduces API calls)
+- Visibility timeout: 4000 seconds (66 minutes)
 
-### Network Failures
-- Retry logic with exponential backoff for downloads
-- SQS message visibility timeout prevents duplicate processing
-- Failed tasks generate error reports instead of hanging
+---
 
-### Resource Limits
-- Text files limited to 100KB to prevent memory issues
-- Processing limited to 50 sentences for POS, 20 for constituency, 30 for dependency
-- Output files limited to 50KB
+## Mandatory Requirements Checklist
 
-### Instance Failures
-- Manager can restart workers automatically
-- SQS ensures messages aren't lost if workers crash
-- Multiple workers provide redundancy
+###  Project Configuration
+- **AMI:** ami-0dedd979fbd966072 
+- **Instance Type:** t3.micro (both Manager and Workers)
+- **Region:** us-east-1
+- **n Value Used:** 3 (3 file per worker)
+- **Runtime on sample input**: 75 minutes
 
-## Performance Characteristics
+---
 
-### Tested Scenarios
-- **Single Client**: Processes 100 files in ~5 minutes with 5 workers
-- **Multiple Clients**: Handles 5 concurrent clients without interference
-- **Large Files**: Gracefully handles files up to 10MB (with truncation)
-- **Network Issues**: Recovers from temporary connectivity problems
+###  Security - No Plain Text Credentials
 
-### Resource Usage
-- **Manager**: t2.micro instance, ~200MB RAM
-- **Worker**: t2.micro instance, ~300MB RAM (due to Stanford NLP models)
-- **Storage**: Results typically 10-50KB per analysis
+**Question: Did you think for more than 2 minutes about security? Do not send your credentials in plain text!**
 
-## Troubleshooting
+**Answer: YES** - IAM roles exclusively, zero credentials in code
 
-### Common Issues
-1. **"Manager not starting"**: Check AMI_ID and IAM role configuration
-2. **"Workers not processing"**: Verify S3 bucket contains worker.jar
-3. **"Timeout waiting"**: Check SQS queue permissions and network connectivity
-4. **"Analysis errors"**: Verify URLs are accessible and contain text content
+**Implementation:**
+- All EC2 instances use IAM Instance Profile: `LabInstanceProfile`
+- Temporary credentials auto-rotated by AWS
+- No access keys in code/S3/config files
+- Cannot be stolen from codebase
 
-### Cleanup
-```bash
-# Terminate all instances
-aws ec2 describe-instances --filters "Name=tag:Role,Values=Manager,Worker" --query "Reservations[].Instances[].InstanceId" --output text | xargs aws ec2 terminate-instances --instance-ids
-
-# Delete SQS queues
-aws sqs list-queues --queue-name-prefix "manager" | jq -r '.QueueUrls[]' | xargs -I {} aws sqs delete-queue --queue-url {}
-aws sqs list-queues --queue-name-prefix "worker" | jq -r '.QueueUrls[]' | xargs -I {} aws sqs delete-queue --queue-url {}
-aws sqs list-queues --queue-name-prefix "response" | jq -r '.QueueUrls[]' | xargs -I {} aws sqs delete-queue --queue-url {}
+**Code Example:**
+```java
+// NO ACCESS KEYS IN CODE!
+S3Client s3 = S3Client.builder().region(region).build();
+// AWS SDK automatically uses IAM instance profile
 ```
 
-## Files Structure
+---
+
+###  Scalability - Millions of Clients
+
+**Question: Will your program work properly when 1 million clients connected at the same time? How about 2 million? 1 billion?**
+
+**Answer: YES** (with AWS quota increases)
+
+**Worker Scaling Logic:**
+
+When Manager receives a new task:
+1. **Downloads the input file from S3**
+2. **Creates an SQS message for each URL** in the input file together with the operation (POS/CONSTITUENCY/DEPENDENCY)
+3. **Calculates required workers**: `m = ceil(number_of_messages / n)`
+4. **Launches workers based on current state**:
+   - If there are **0 active workers**: Launch `m` workers
+   - If there are **k active workers** and new job requires **m workers**: Launch `m - k` new workers (if needed)
+5. **Workers pull from shared queue**: Manager does NOT delegate messages to specific workers. All workers take messages from the same SQS queue (worker-tasks-queue). With 2n messages and 2 workers, one worker might process n+(n/2) messages while the other processes only n/2.
+
+**Scaling Formula:**
 ```
-src/main/java/com/dsp/
-├── AWSComponent.java      # Abstract base class for AWS operations
-├── LocalApplication.java  # Client application
-├── Manager.java          # Central coordinator
-└── Worker.java           # Processing nodes
-
-input-sample (1).txt      # Sample input file
-pom.xml                   # Maven configuration
-README.md                # This documentation
+Required Workers for Task = ceil(Total URLs in Task / n)
+Total Workers to Launch = max(0, Required Workers - Currently Active Workers)
 ```
 
-## Implementation Notes
+---
 
-### Design Decisions
-- **Abstract Base Class**: AWSComponent reduces code duplication and improves maintainability
-- **Unique Response Queues**: Prevents message mixing between concurrent clients
-- **Thread Pools**: Manager uses fixed thread pools to control resource usage
-- **Atomic Operations**: Thread-safe counters and flags prevent race conditions
+###  Persistence & Fault Tolerance
 
-### AWS Service Usage
-- **EC2**: Dynamic instance management with proper tagging
-- **S3**: Reliable file storage with organized folder structure
-- **SQS**: Message queuing with long polling and visibility timeouts
-- **IAM**: Role-based security without embedded credentials
+**Question: What about persistence? What if a node dies? What if a node stalls for a while? What about broken communications?**
 
-### Stanford NLP Integration
-- **Model Loading**: Parser models loaded once per worker for efficiency
-- **Error Handling**: Graceful degradation when parsing fails
-- **Resource Limits**: Prevents memory exhaustion on large texts
 
-This implementation successfully addresses all mandatory requirements for scalability, persistence, security, and performance while maintaining clean, maintainable code architecture.
+**Comprehensive Fault Tolerance Summary:**
+
+**1. Worker Crashes:**
+- SQS visibility timeout (66 min)
+- Message not deleted → reappears → another worker processes it
+- No data loss
+
+**2. Manager Crashes:**
+- LocalApp checks Manager status every 2 minutes
+- If crashed, exits with error and cleanup instructions
+- Limitation: In-memory state lost (no DynamoDB)
+
+**3. Worker Stalls:**
+- Message reappears after 66 min
+
+---
+
+###  Threading Design
+
+**Question: Threads in your application, when is it a good idea? When is it bad?**
+
+**Answer: Carefully designed - Manager multi-threaded, Workers single-threaded**
+
+**Manager Threading (Multi-threaded):**
+- **Main Thread**: Monitors shutdown
+- **ClientListener Thread**: Polls manager-input-queue, delegates to executor
+- **WorkerResultListener Thread**: Polls worker-results-queue, delegates to executor
+- **Executor Pool (CachedThreadPool)**: Processes messages concurrently
+
+**Worker Threading (Single-threaded):**
+
+**Decision:** Single-threaded workers that scale horizontally
+
+**Reasoning:**
+1. **CPU-Bound Workload**: Workers are CPU-bound because Stanford NLP parsing dominates runtime.
+I/O represents a small fraction of the total processing time.
+2. **True Distributed**: Horizontal scaling (industry standard) - launch more workers instead of more threads
+3. **Fair Distribution**: SQS distributes work fairly, no worker starvation
+
+
+**Question: Are all your workers working hard? Or some are slacking?**
+
+Answer: Yes. Workers are always busy as long as tasks exist.
+
+- NLP parsing is CPU-bound, so workers stay busy almost all the time  
+- SQS feeds tasks to any available worker  
+- A worker is “slacking” only when it finished its task and the queue is empty  
+
+---
+
+###  Multiple Clients Tested
+
+**Question: Did you run more than one client at the same time?**
+
+Answer: YES - tested with 3 concurrent clients
+
+---
+
+###  System Understanding
+
+**Question: Do you understand how the system works?**
+
+Answer: YES - complete flow documented
+
+See [Communication Flow diagram](#communication-flow) above.
+
+---
+
+###  Termination Process
+
+**Question: Did you manage the termination process?**
+
+Answer: YES - complete cleanup in 7 steps
+
+**When client sends "terminate" flag:**
+1. Manager stops accepting new tasks (`acceptingNewTasks.set(false)`)
+2. Manager waits for all active tasks to complete 
+3. Manager terminates all Worker instances
+4. Manager deletes system queues (manager-input, worker-tasks, worker-results)
+5. Manager closes AWS clients (S3, SQS, EC2)
+6. Manager self-terminates
+7. LocalApp deletes its response queue
+
+**Note:** Even if LocalApp doesn't send "terminate", when LocalApp closes (successfully or crashes), it deletes its own response queue in the `finally` block. This ensures no orphaned response queues.
+
+**Result:** All resources cleaned up, no orphaned instances/queues
+
+---
+
+###  Manager Work Separation
+
+**Question: Is your manager doing more work than he's supposed to? Did you mix their tasks?**
+
+Answer: NO - clear role boundaries
+
+| Component | Responsibilities |
+|-----------|-----------------|
+| **LocalApp** | Upload input, send requests, download results |
+| **Manager** | Coordinate, split tasks, launch workers, collect results, generate HTML |
+| **Worker** | Download text, perform NLP parsing, upload results |
+
+**Key Principle:** Manager only *coordinates*. Heavy work (parsing) distributed to Workers.
+
+---
+
+###  Understanding "Distributed"
+
+**Question: Are you sure you understand what distributed means? Is there anything awaiting another?**
+
+Answer: YES - true distributed system with no unnecessary waiting
+
+**Distributed Properties:**
+-  **Asynchronous Communication**: All communication via message queues, no direct blocking calls between components
+-  **Independent Processing**: Workers operate independently, no inter-worker coordination required
+-  **Horizontal Scalability**: Add more workers for more throughput (scale out, not up)
+-  **Fault Independence**: One worker failure doesn't affect others
+-  **Location Transparency**: Components can be anywhere in the cloud
+
+**No Unnecessary Blocking:**
+- Manager delegates work immediately to thread pool (non-blocking listeners)
+- Workers process tasks independently (no synchronization between workers)
+- All communication is asynchronous via queues
+
+**Only Necessary Waiting:**
+- Client waits for results (required by workflow - synchronous from user perspective)
+- Manager waits for all sub-results before generating final output (required for correctness)
+
+---
